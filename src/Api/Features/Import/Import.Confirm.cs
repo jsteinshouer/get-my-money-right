@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using Api.Data;
+using FluentValidation;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using static Api.Features.Tags.Tags;
 using static Api.Features.Transactions.Transactions;
@@ -15,10 +17,42 @@ public static partial class Import
     /// the assignment rules decided for it. Whatever no rule decided arrives uncategorized and as a
     /// Want (ADR-0001): uncategorized is the review queue, and a guessed Want overstates
     /// discretionary spending where a guessed Need would quietly hide it.
+    ///
+    /// The household's one-off corrections from the preview ride along as <see cref="Override"/>s and
+    /// are written in place of what the rules decided for those rows. They belong to this import
+    /// alone: nothing here touches a rule.
     /// </summary>
     public static partial class Confirm
     {
+        /// <summary>The corrections made in the preview; none is the same as an empty list.</summary>
+        public record class Command(IReadOnlyList<Override>? Overrides);
+
+        /// <summary>
+        /// What one row is to be written as instead of what the rules decided: the whole of it, so a
+        /// null <paramref name="CategoryId"/> means "no category" — sent to the review queue on
+        /// purpose. <paramref name="Row"/> is the row's place in the file, as the preview printed it.
+        /// An override on a row that is no longer going in — a rule has struck it since — is moot.
+        /// </summary>
+        public record class Override(int Row, int? CategoryId, NeedWant NeedWant, IReadOnlyList<int>? TagIds);
+
         public record class Response(int Imported, int SkippedIgnored, int SkippedDuplicate);
+
+        public class Validator : AbstractValidator<Command>
+        {
+            public Validator()
+            {
+                RuleForEach(x => x.Overrides).ChildRules(o =>
+                {
+                    o.RuleFor(x => x.Row).GreaterThanOrEqualTo(0);
+                    o.RuleFor(x => x.NeedWant).IsInEnum();
+                });
+
+                // Two corrections to one row would leave which of them is written to chance.
+                RuleFor(x => x.Overrides)
+                    .Must(overrides => overrides is null || overrides.Select(o => o.Row).Distinct().Count() == overrides.Count)
+                    .WithMessage("Each row can be corrected only once.");
+            }
+        }
 
         public class Handler
         {
@@ -40,8 +74,9 @@ public static partial class Import
             }
 
             public async Task<Results<Ok<Response>, NotFound, ValidationProblem>> HandleAsync(
-                string token, string createdByUserId, CancellationToken cancellationToken)
+                string token, Command command, string createdByUserId, CancellationToken cancellationToken)
             {
+                var overrides = (command.Overrides ?? []).ToDictionary(o => o.Row);
                 await Gate.WaitAsync(cancellationToken);
                 try
                 {
@@ -73,6 +108,13 @@ public static partial class Import
                         saved.DebitColumn,
                         saved.CreditColumn);
 
+                    // Checked before anything is read or written, so a correction naming a category or
+                    // tag deleted since the preview leaves the file held for another try.
+                    if (!await NamesStillExistAsync(overrides.Values, cancellationToken))
+                    {
+                        return Problem("A category or tag one of your corrections names no longer exists. Read the file again and correct the row.");
+                    }
+
                     var rows = await _pipeline.ReadAsync(entry.AccountId, entry.Text, mapping, cancellationToken);
 
                     // Refused rather than imported around: counts that leave rows unaccounted for
@@ -85,16 +127,23 @@ public static partial class Import
                             : $"{unreadable} rows could not be read. Fix the mapping, or write a rule that skips them, then import.");
                     }
 
-                    var goingIn = rows.Where(r => r.Outcome == Pipeline.Outcome.Import).ToList();
+                    // What each row going in is written as: the household's correction where they
+                    // made one, otherwise what the rules decided.
+                    var goingIn = rows
+                        .Select((row, index) => (Row: row, Written: overrides.TryGetValue(index, out var o)
+                            ? new Written(o.CategoryId, o.NeedWant, (o.TagIds ?? []).Distinct().ToList())
+                            : new Written(row.Assigned?.CategoryId, row.Assigned?.NeedWant ?? NeedWant.Want, row.Assigned?.TagIds ?? [])))
+                        .Where(pair => pair.Row.Outcome == Pipeline.Outcome.Import)
+                        .ToList();
                     var imported = goingIn
-                        .Select(r => new Transaction
+                        .Select(pair => new Transaction
                         {
                             AccountId = entry.AccountId,
-                            CategoryId = r.Assigned!.CategoryId,
-                            Date = r.Date!.Value,
-                            Amount = r.Amount!.Value,
-                            Description = r.Description!,
-                            NeedWant = r.Assigned.NeedWant,
+                            CategoryId = pair.Written.CategoryId,
+                            Date = pair.Row.Date!.Value,
+                            Amount = pair.Row.Amount!.Value,
+                            Description = pair.Row.Description!,
+                            NeedWant = pair.Written.NeedWant,
                             CreatedByUserId = createdByUserId,
                         })
                         .ToList();
@@ -107,7 +156,7 @@ public static partial class Import
 
                     _db.TransactionTags.AddRange(goingIn
                         .Zip(imported)
-                        .SelectMany(pair => pair.First.Assigned!.TagIds
+                        .SelectMany(pair => pair.First.Written.TagIds
                             .Select(tagId => new TransactionTag { TransactionId = pair.Second.Id, TagId = tagId })));
                     await _db.SaveChangesAsync(cancellationToken);
                     await write.CommitAsync(cancellationToken);
@@ -126,6 +175,18 @@ public static partial class Import
                 }
             }
 
+            private async Task<bool> NamesStillExistAsync(
+                IEnumerable<Override> overrides, CancellationToken cancellationToken)
+            {
+                var categoryIds = overrides.Select(o => o.CategoryId).OfType<int>().Distinct().ToList();
+                var tagIds = overrides.SelectMany(o => o.TagIds ?? []).Distinct().ToList();
+                var categories = await _db.Categories.CountAsync(c => categoryIds.Contains(c.Id), cancellationToken);
+                var tags = await _db.Tags.CountAsync(t => tagIds.Contains(t.Id), cancellationToken);
+                return categories == categoryIds.Count && tags == tagIds.Count;
+            }
+
+            private record class Written(int? CategoryId, NeedWant NeedWant, IReadOnlyList<int> TagIds);
+
             private static ValidationProblem Problem(string message) =>
                 TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["file"] = [message] });
         }
@@ -137,10 +198,12 @@ public static partial class Import
     public static IEndpointRouteBuilder MapConfirm(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost("/previews/{token}/confirm", async (
-            string token, ClaimsPrincipal user, Confirm.Handler handler, CancellationToken ct) =>
+            string token, [FromBody] Confirm.Command? command, ClaimsPrincipal user, Confirm.Handler handler,
+            CancellationToken ct) =>
         {
             var userId = user.FindFirstValue(ClaimTypes.NameIdentifier)!;
-            return await handler.HandleAsync(token, userId, ct);
+            // No body is no corrections: the import as the rules read it.
+            return await handler.HandleAsync(token, command ?? new Confirm.Command(null), userId, ct);
         });
         return endpoints;
     }

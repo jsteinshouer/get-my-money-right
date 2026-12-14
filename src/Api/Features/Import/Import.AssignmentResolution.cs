@@ -11,13 +11,15 @@ public static partial class Import
     /// How one row going in will be written, and which rules decided it. Whatever no rule decided
     /// takes the import's default — no category, and a Want (ADR-0001) — so the preview and the
     /// confirm cannot disagree about it. A rule that matched but whose every field an earlier rule had
-    /// already settled decided nothing, and is not cited.
+    /// already settled decided nothing, and is not cited. <paramref name="NeedWantGuessed"/> is true
+    /// when no rule judged Need/Want, so the Want is the import's guess rather than anyone's judgment.
     /// </summary>
     public record class Assignment(
         int? CategoryId,
         NeedWant NeedWant,
         IReadOnlyList<int> TagIds,
-        IReadOnlyList<ImportAssignmentRule> DecidedBy);
+        IReadOnlyList<ImportAssignmentRule> DecidedBy,
+        bool NeedWantGuessed);
 
     /// <summary>
     /// Reading a row through every assignment rule in force. Earliest rule wins — category and
@@ -28,7 +30,7 @@ public static partial class Import
     public static class AssignmentResolution
     {
         /// <summary>A row no rule decided anything about: uncategorized, and the import's guessed Want.</summary>
-        public static readonly Assignment Unclassified = new(null, NeedWant.Want, [], []);
+        public static readonly Assignment Unclassified = new(null, NeedWant.Want, [], [], NeedWantGuessed: true);
 
         /// <param name="rules">The rules in force, in id order.</param>
         public static Assignment Resolve(IEnumerable<AssignmentRuleInForce> rules, string? description)
@@ -73,7 +75,7 @@ public static partial class Import
 
             return decidedBy.Count == 0
                 ? Unclassified
-                : new Assignment(categoryId, needWant ?? NeedWant.Want, tagIds, decidedBy);
+                : new Assignment(categoryId, needWant ?? NeedWant.Want, tagIds, decidedBy, NeedWantGuessed: needWant is null);
         }
     }
 }

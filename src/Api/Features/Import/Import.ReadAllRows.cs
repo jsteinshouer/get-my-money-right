@@ -37,6 +37,8 @@ public static partial class Import
         /// import's Want where no rule judged it) and its tags — and, the way a struck row names its
         /// ignore rule, <paramref name="ClassifiedBy"/> names every rule that decided something about
         /// it. A row that is leaving carries none of it: a null Need/Want, no tags, no rules.
+        /// <paramref name="NeedWantGuessed"/> says the Need/Want is the import's guess — no rule judged
+        /// it — so a rule written from the row does not mistake the guess for a judgment.
         /// </summary>
         public record class Row(
             DateOnly? Date,
@@ -49,7 +51,8 @@ public static partial class Import
             string? CategoryName,
             NeedWant? NeedWant,
             IReadOnlyList<Tag> Tags,
-            IReadOnlyList<string> ClassifiedBy);
+            IReadOnlyList<string> ClassifiedBy,
+            bool NeedWantGuessed);
 
         public record class Tag(int Id, string Name);
 
@@ -141,7 +144,8 @@ public static partial class Import
                                 .Select(tagId => new Tag(tagId, tagNames.GetValueOrDefault(tagId, string.Empty)))
                                 .OrderBy(tag => tag.Name, StringComparer.OrdinalIgnoreCase)
                                 .ToList(),
-                            (r.Assigned?.DecidedBy ?? []).Select(RuleMatching.Describe).ToList());
+                            (r.Assigned?.DecidedBy ?? []).Select(RuleMatching.Describe).ToList(),
+                            r.Assigned?.NeedWantGuessed ?? false);
                     })
                     .ToList();
 
