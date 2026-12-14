@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import type { Account } from '../../api/accounts'
 import { importApi, matchTypeLabel, type ImportResult, type MappingDraft, type UploadPreview } from '../../api/import'
 import { transactionsApi } from '../../api/transactions'
-import { afterRule, filedLine, overridesFor, reachOf, tallyOf, type Correction } from './corrections'
+import { afterRule, extentOf, filedLine, overridesFor, tallyOf, type Correction, type Extent } from './corrections'
 import { importFailure } from './failures'
 import { ImportedClose, PreviewClose } from './PreviewClose'
 import { ReadingLine } from './ReadingLine'
@@ -15,7 +15,7 @@ import { usePreviewReading } from './usePreviewReading'
 /** Said in the slip's place after a rule is saved, when how far it reached is worth a line. */
 interface SlipNote {
   row: number
-  reach: 'none' | 'every'
+  extent: Exclude<Extent, 'some'>
   rule: string
 }
 
@@ -104,14 +104,13 @@ export function PreviewStation({
     // The rule wins on its own row for the fields it sets; the household's correction keeps the rest.
     const correction = corrections.get(row)
     if (saved.reach === 'rule' && correction) {
-      const { rule } = saved
-      correct(row, afterRule(correction, { category: rule.categoryId !== null, needWant: rule.needWant !== null, tags: rule.tags.length > 0 }))
+      correct(row, afterRule(correction, saved.rule))
     }
 
-    const reach = reachOf(rows.rows, saved.rule, accountId)
+    const extent = extentOf(rows.rows, saved.rule, saved.reach === 'rule' ? 'assign' : 'skip', accountId)
     // A skip rule that catches every row already has its diagnosis in the close.
-    if (reach === 'none' || (reach === 'every' && saved.reach === 'rule')) {
-      setSlipNote({ row, reach, rule: `${matchTypeLabel(saved.rule.matchType)} ${saved.rule.matchText}` })
+    if (extent === 'none' || (extent === 'every' && saved.reach === 'rule')) {
+      setSlipNote({ row, extent, rule: `${matchTypeLabel(saved.rule.matchType)} ${saved.rule.matchText}` })
     }
     void ruleSaved(row)
   }
@@ -274,10 +273,7 @@ export function PreviewStation({
                     correction={corrections.get(index)}
                     accounts={accounts}
                     accountId={accountId}
-                    categories={names.categories}
-                    tags={names.tags}
-                    onCreateCategory={names.createCategory}
-                    onCreateTag={names.createTag}
+                    names={names}
                     onSaved={handleSlipSaved}
                     onCancel={() => setSlipRow(null)}
                   />
@@ -320,7 +316,7 @@ export function PreviewStation({
  * and it is named so it can be found and deleted.
  */
 function RuleReachNote({ note }: { note: SlipNote }) {
-  if (note.reach === 'none') {
+  if (note.extent === 'none') {
     return (
       <p className="field-error preview-slip-note" role="status">
         Saved. Nothing in this file matches it.

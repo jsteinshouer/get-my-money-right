@@ -25,7 +25,6 @@ export function AppliesTo({
   onReachChange,
   offerOne,
   offerSkip,
-  oneLabel = 'This row only',
   match,
   onMatchChange,
   accounts,
@@ -37,8 +36,8 @@ export function AppliesTo({
   onReachChange: (reach: Reach) => void
   /** False where there is no one-off to make — a row that is not going in. */
   offerOne: boolean
+  /** False where skipping means nothing — a transaction already in the ledger (ticket 16). */
   offerSkip: boolean
-  oneLabel?: string
   match: MatchDraft
   onMatchChange: (match: MatchDraft) => void
   accounts: Account[]
@@ -60,7 +59,7 @@ export function AppliesTo({
             checked={reach === 'one'}
             onChange={() => onReachChange('one')}
           />
-          {oneLabel}
+          This row only
         </label>
       )}
 

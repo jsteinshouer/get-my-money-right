@@ -1,16 +1,15 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import type { Account } from '../../api/accounts'
-import type { Category } from '../../api/categories'
 import { ApiError } from '../../api/client'
 import { importApi, type AssignmentRule, type IgnoreRule, type PreviewRow } from '../../api/import'
-import type { Tag } from '../../api/tags'
 import type { NeedWant } from '../../api/transactions'
 import { AppliesTo, type MatchDraft, type Reach } from '../../components/AppliesTo'
 import { CategoryCombobox } from '../../components/CategoryCombobox'
 import { NeedWantSelect } from '../../components/NeedWantSelect'
 import { TagLine } from '../../components/TagLine'
 import { correctionFrom, filingOf, goingIn, type Correction } from './corrections'
+import type { useLedgerNames } from './useLedgerNames'
 
 export type SlipSaved =
   | { reach: 'one'; correction: Correction | null }
@@ -30,10 +29,7 @@ export function RowSlip({
   correction,
   accounts,
   accountId,
-  categories,
-  tags,
-  onCreateCategory,
-  onCreateTag,
+  names,
   onSaved,
   onCancel,
 }: {
@@ -42,10 +38,8 @@ export function RowSlip({
   accounts: Account[]
   /** The account being imported: a rule written here starts scoped to it. */
   accountId: number
-  categories: Category[]
-  tags: Tag[]
-  onCreateCategory: (name: string) => Promise<Category | null>
-  onCreateTag: (name: string) => Promise<Tag | null>
+  /** The household's categories and tags, and writing a new one on the spot. */
+  names: Pick<ReturnType<typeof useLedgerNames>, 'categories' | 'tags' | 'createCategory' | 'createTag'>
   onSaved: (saved: SlipSaved) => void
   onCancel: () => void
 }) {
@@ -183,10 +177,10 @@ export function RowSlip({
             Category
             <CategoryCombobox
               id={`${id}-category`}
-              categories={categories}
+              categories={names.categories}
               value={categoryId}
               onChange={setCategoryId}
-              onCreate={onCreateCategory}
+              onCreate={names.createCategory}
               onBusyChange={setCreatingCategory}
               placeholder="No category"
             />
@@ -205,10 +199,10 @@ export function RowSlip({
           <div className="correction-tags">
             <span className="correction-tags-label">Tags</span>
             <TagLine
-              tags={tags}
+              tags={names.tags}
               selectedIds={tagIds}
               onChange={setTagIds}
-              onCreate={onCreateTag}
+              onCreate={names.createTag}
               onBusyChange={setCreatingTag}
             />
           </div>

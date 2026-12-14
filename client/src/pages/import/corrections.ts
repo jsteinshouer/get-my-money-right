@@ -1,4 +1,4 @@
-import type { IgnoreMatchType, PreviewRow, RowOverride, SecondLine } from '../../api/import'
+import type { AssignmentRule, IgnoreMatchType, PreviewRow, RowOverride, SecondLine } from '../../api/import'
 import type { NeedWant } from '../../api/transactions'
 
 /**
@@ -17,13 +17,6 @@ export interface Filing {
   categoryId: number | null
   needWant: NeedWant
   tagIds: number[]
-}
-
-/** What a rule sets, for the fields it would take back from a correction. */
-export interface RuleSets {
-  category: boolean
-  needWant: boolean
-  tags: boolean
 }
 
 /** A row is going in when the rules gave it a filing: struck, duplicate and unreadable rows have none. */
@@ -58,11 +51,11 @@ export function correctionFrom(row: PreviewRow, chosen: Filing): Correction | nu
  * A rule written from a row the household had corrected: the rule wins for the fields it sets, and
  * the correction keeps only the fields it left alone. Null when nothing is left of it.
  */
-export function afterRule(correction: Correction, sets: RuleSets): Correction | null {
+export function afterRule(correction: Correction, rule: AssignmentRule): Correction | null {
   const kept: Correction = { ...correction }
-  if (sets.category) delete kept.categoryId
-  if (sets.needWant) delete kept.needWant
-  if (sets.tags) delete kept.tagIds
+  if (rule.categoryId !== null) delete kept.categoryId
+  if (rule.needWant !== null) delete kept.needWant
+  if (rule.tags.length > 0) delete kept.tagIds
   return Object.keys(kept).length > 0 ? kept : null
 }
 
@@ -148,17 +141,22 @@ export function ruleMatches(description: string | null, matchText: string, match
   return haystack.includes(needle)
 }
 
+/** How much of the file a rule just written takes hold of. */
+export type Extent = 'none' | 'some' | 'every'
+
 /**
- * How much of this file a rule just written reaches: `none` — said, so the save does not read as a
- * bug — or `every`, which for a file of more than one row means the rule is almost certainly too
- * broad. Rows already struck are out of reach: the strike wins over any rule written after it.
+ * How much of this file a rule just written takes hold of: `none` — said, so the save does not read
+ * as a bug — or `every`, which for a file of more than one row means the rule is almost certainly too
+ * broad. Only rows the rule can act on count: an assignment rule acts on rows going in, a skip rule on
+ * every row not already struck — the strike wins over any rule written after it.
  */
-export function reachOf(
+export function extentOf(
   rows: PreviewRow[],
   rule: { accountId: number | null; matchText: string; matchType: IgnoreMatchType },
+  kind: 'assign' | 'skip',
   fileAccountId: number,
-): 'none' | 'some' | 'every' {
-  const candidates = rows.filter((row) => row.skippedReason === null)
+): Extent {
+  const candidates = rows.filter((row) => (kind === 'assign' ? goingIn(row) : row.skippedReason === null))
   const reached =
     rule.accountId !== null && rule.accountId !== fileAccountId
       ? 0
