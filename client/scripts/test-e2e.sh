@@ -12,6 +12,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLIENT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CACHE_DIR="${PLAYWRIGHT_MISSING_LIBS_DIR:-$HOME/.cache/pw-missing-libs}"
+API_DIR="$CLIENT_DIR/../src/Api"
+# Only ever the e2e database: the real budget.db sits in the same folder and must never be touched.
+E2E_DB_FILES=("$API_DIR/e2e.db" "$API_DIR/e2e.db-shm" "$API_DIR/e2e.db-wal")
+TMP_DIR=""
+
+# One EXIT trap for everything, since a second `trap ... EXIT` would replace the first. Bash runs it
+# on a normal exit, on a `set -e` failure and on INT/TERM, so Ctrl-C cleans up too.
+cleanup() {
+  if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
+  rm -f "${E2E_DB_FILES[@]}"
+}
+trap cleanup EXIT
 
 find_chromium_binary() {
   find "$HOME/.cache/ms-playwright" -maxdepth 4 -type f \
@@ -29,7 +41,6 @@ if has_missing_libs "$CHROMIUM_BIN"; then
   if [ ! -d "$CACHE_DIR/usr/lib/x86_64-linux-gnu" ]; then
     echo "Playwright's browser is missing shared libraries; fetching a local copy (no root needed)..." >&2
     TMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TMP_DIR"' EXIT
     (cd "$TMP_DIR" && apt-get download libnspr4 libnss3 libasound2t64)
     mkdir -p "$CACHE_DIR"
     for deb in "$TMP_DIR"/*.deb; do
@@ -39,10 +50,23 @@ if has_missing_libs "$CHROMIUM_BIN"; then
   export LD_LIBRARY_PATH="$CACHE_DIR/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
 fi
 
-# The e2e database is a fixture, not a record: every spec writes accounts, categories and
-# transactions into it under unique names and never cleans up. Left to accumulate it slows the
-# ledger's reloads until assertions that race a round-trip start failing, so each run starts empty.
-rm -f "$CLIENT_DIR/../src/Api/e2e.db" "$CLIENT_DIR/../src/Api/e2e.db-shm" "$CLIENT_DIR/../src/Api/e2e.db-wal"
+# The e2e database is a fixture, not a record: every spec writes accounts, categories, transactions
+# and rules into it under unique names and never cleans up. Left to accumulate it slows the ledger's
+# reloads until assertions that race a round-trip start failing, so it is deleted at both ends of a
+# run:
+# - At the start, here. The EXIT trap is skipped when the shell is hard-killed (SIGKILL, a closed
+#   terminal), so the next run can't assume the last one cleaned up after itself.
+# - At the end, by the EXIT trap above, whether the run passed, failed or was interrupted, so the
+#   database doesn't sit beside the real budget.db until the next run.
+# The end-of-run delete lives here rather than in a Playwright globalTeardown on purpose: Playwright
+# stops its webServer processes only *after* globalTeardown, so at that point the API still holds
+# the SQLite file open and can write -wal / -shm back as it shuts down. Once `npx playwright test`
+# has returned, the servers are gone and deleting is safe.
+rm -f "${E2E_DB_FILES[@]}"
 
 cd "$CLIENT_DIR"
-exec npx playwright test "$@"
+# Not `exec`: the shell has to outlive Playwright for the EXIT trap to run. The exit code is kept, so
+# a failing run still fails CI.
+status=0
+npx playwright test "$@" || status=$?
+exit "$status"
