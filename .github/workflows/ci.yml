@@ -85,6 +85,18 @@ jobs:
         run: npm run test:e2e
         working-directory: client
 
+      # The e2e wrapper deletes its database when Playwright exits, pass or fail. Prove it here, so a
+      # regression that leaves the fixture on disk fails the job instead of going unnoticed.
+      - name: Check the e2e database was cleaned up
+        if: always()
+        run: |
+          leftovers=$(find src/Api -maxdepth 1 -name 'e2e.db*')
+          if [ -n "$leftovers" ]; then
+            echo "::error::The e2e wrapper left its database behind:"
+            echo "$leftovers"
+            exit 1
+          fi
+
       - name: Upload Playwright report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
