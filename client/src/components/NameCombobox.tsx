@@ -61,9 +61,20 @@ export function NameCombobox<T extends Named>({
   const listboxId = useId()
   const optionId = (index: number) => `${listboxId}-option-${index}`
 
-  // A choice made or cleared from outside — a form reset after saving — shows in the text.
+  /** Set when the writer's own typing cleared the choice: their text must survive the clear. */
+  const clearedByTyping = useRef(false)
+
+  // A choice made or cleared from outside — a form reset after saving — shows in the text. A clear
+  // the writer caused by typing over a chosen name is not from outside: wiping what they are typing
+  // would make a prefilled field impossible to retype.
   useEffect(() => {
-    if (single) setQuery(chosenName)
+    if (!single) return
+    if (clearedByTyping.current && chosenName === '') {
+      clearedByTyping.current = false
+      return
+    }
+    clearedByTyping.current = false
+    setQuery(chosenName)
   }, [single, chosenName])
 
   const trimmed = query.trim()
@@ -189,7 +200,10 @@ export function NameCombobox<T extends Named>({
           setQuery(e.target.value)
           setActiveIndex(NO_ACTIVE_OPTION)
           setSuggesting(true)
-          if (single && value && e.target.value.trim() !== value.name) onClear?.()
+          if (single && value && e.target.value.trim() !== value.name) {
+            clearedByTyping.current = true
+            onClear?.()
+          }
         }}
         // Options commit on mousedown with preventDefault, so blur never races a pick.
         onBlur={settle}

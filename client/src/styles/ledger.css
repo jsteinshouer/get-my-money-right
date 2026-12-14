@@ -819,6 +819,62 @@ a.entry:hover .entry-name { text-decoration: underline; text-decoration-color: v
 /* Category and Need/Want are short choices; the tag line takes what is left. */
 .rule-assignments { grid-template-columns: minmax(0, 1fr) minmax(0, 9rem) minmax(0, 2fr); }
 
+/* The household's own mark on a row they corrected: the one place the second line takes colour,
+   because it is the one place the cash book always used oxblood — their pen on the page. */
+.preview-corrected { color: var(--signal); }
+
+/* The "what is this?" slip: one answer, then how far it reaches. Its two parts are ruled apart the
+   way the slip's head is, and neither ever leaves the slip — disabled, not hidden, so the slip does
+   not resize under the cursor when the branch changes. */
+.row-slip-rules {
+  margin-bottom: var(--gap-4);
+  font-size: 0.86rem;
+  color: var(--ink-2);
+}
+.row-slip-rules strong { color: var(--ink); font-weight: 650; }
+
+.row-slip-is { margin-bottom: var(--gap-4); }
+.row-slip-is:disabled .correction-tags-label,
+.row-slip-is:disabled label { color: var(--ink-3); }
+
+.applies-to {
+  padding-top: var(--gap-4);
+  border-top: 1px solid var(--rule);
+}
+
+.applies-choice {
+  display: flex;
+  align-items: baseline;
+  gap: var(--gap-2);
+  margin-bottom: var(--gap-2);
+  font-weight: 550;
+  color: var(--ink);
+}
+
+input[type='radio'] {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  flex: none;
+  accent-color: var(--ink);
+  vertical-align: -0.15em;
+}
+
+/* The match clause continues the sentence its radio starts, so it hangs under the radio's words. */
+.applies-match {
+  padding-left: calc(1rem + var(--gap-2));
+  margin-bottom: var(--gap-3);
+}
+.applies-match:disabled label { color: var(--ink-3); }
+
+/* Said in the slip's place once it has closed, under the row it was written from. */
+.preview-slip-note {
+  margin-top: var(--gap-2);
+  margin-bottom: var(--gap-3);
+  padding-left: calc(7.5rem + var(--gap-4));
+  font-size: 0.86rem;
+}
+
 /* Why Save is unavailable, said beside it in the register of the labels — never a hover tooltip. */
 .rule-reason {
   margin: 0;
@@ -904,7 +960,8 @@ a.entry:hover .entry-name { text-decoration: underline; text-decoration-color: v
   .preview-line > .preview-rule-open { grid-row: auto; grid-column: 1; order: 1; }
 
   .preview-rule-open { justify-self: start; margin-top: var(--gap-2); }
-  .preview-skip, .preview-problem { padding-left: 0; }
+  .preview-skip, .preview-problem, .preview-slip-note { padding-left: 0; }
+  .applies-match { padding-left: 0; }
 
   /* Stacked, the stroke is one hairline across the whole entry rather than three. */
   .preview-entry[data-skipped='true'] .preview-line::after {

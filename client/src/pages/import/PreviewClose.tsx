@@ -1,13 +1,16 @@
 import { useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import type { FullPreview, ImportResult } from '../../api/import'
+import type { Tally } from './corrections'
 
 /**
  * The reading's close, before the import: the counts that are the point of the screen, closed by
- * the one action that writes them.
+ * the one action that writes them. `tally` is the filing counts with the household's one-off
+ * corrections in them; the rest are the file's as read.
  */
 export function PreviewClose({
   rows,
+  tally,
   stale,
   importing,
   importError,
@@ -16,6 +19,7 @@ export function PreviewClose({
   onStartOver,
 }: {
   rows: FullPreview
+  tally: Tally
   stale: boolean
   importing: boolean
   importError: string | null
@@ -36,11 +40,18 @@ export function PreviewClose({
       <div className="exceptions">
         <div className="exception">
           <span className="exception-label">Categorized by a rule</span>
-          <span className="exception-count num">{rows.categorizedCount}</span>
+          <span className="exception-count num">{tally.byRule}</span>
         </div>
+        {/* Only once the household has filed a row themselves: on most imports there is none. */}
+        {tally.byYou > 0 && (
+          <div className="exception">
+            <span className="exception-label">Categorized by you</span>
+            <span className="exception-count num">{tally.byYou}</span>
+          </div>
+        )}
         <div className="exception">
           <span className="exception-label">For review</span>
-          <span className="exception-count num">{rows.forReviewCount}</span>
+          <span className="exception-count num">{tally.forReview}</span>
         </div>
         <div className="exception">
           <span className="exception-label">Skipped by a rule</span>
@@ -58,19 +69,19 @@ export function PreviewClose({
         <p className="close-note">These counts are as the file read last time. Read it again before importing.</p>
       )}
 
-      {rows.forReviewCount > 0 && (
+      {tally.forReview > 0 && (
         <p className="close-note">
-          {rows.forReviewCount === 1
+          {tally.forReview === 1
             ? 'It lands with no category and joins the review queue.'
-            : `These ${rows.forReviewCount} rows land with no category and join the review queue.`}
+            : `These ${tally.forReview} rows land with no category and join the review queue.`}
         </p>
       )}
 
       {/* One sentence for assistive technology, rather than three figures each announced alone
           as a rule re-counts them. */}
       <p className="visually-hidden" aria-live="polite">
-        {rows.categorizedCount} categorized by a rule, {rows.forReviewCount} for review, {rows.skippedCount} skipped
-        by a rule, {rows.duplicateCount} already imported.
+        {tally.byRule} categorized by a rule, {tally.byYou > 0 && `${tally.byYou} categorized by you, `}
+        {tally.forReview} for review, {rows.skippedCount} skipped by a rule, {rows.duplicateCount} already imported.
       </p>
 
       {/* Unreadable rows are named in the margin rather than given a count of their own: they

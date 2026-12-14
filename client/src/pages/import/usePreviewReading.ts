@@ -98,6 +98,9 @@ export function usePreviewReading(token: string, draft: MappingDraft) {
 
   const focused = useCallback(() => setFocusRow(null), [])
 
+  /** Send focus back to `row` once it has re-drawn — after a one-off correction, which reads nothing. */
+  const focusOn = useCallback((row: number) => setFocusRow(row), [])
+
   return {
     rows,
     failure,
@@ -110,5 +113,6 @@ export function usePreviewReading(token: string, draft: MappingDraft) {
     ruleSaved,
     retry,
     focused,
+    focusOn,
   }
 }

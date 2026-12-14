@@ -163,9 +163,10 @@ test('rules classify the preview, and the import writes what the preview said', 
 
   const autopay = entry(page, 'AUTOPAY THANK YOU')
   await expect(autopay.locator('.preview-filed')).toHaveText('No category · Want · for review')
-  await autopay.getByRole('button', { name: 'Ignore rows like this' }).click()
+  await autopay.getByRole('button', { name: 'What is this?' }).click()
+  await page.getByLabel('Skip rows like this instead').check()
   await page.getByLabel('These words').fill('AUTOPAY')
-  await page.getByRole('button', { name: 'Add rule' }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(autopay).toContainText('Skipped · contains AUTOPAY')
   await expect(autopay.locator('.preview-filed')).toHaveCount(0)
   await expectTally(page, 0, 0)
@@ -207,4 +208,67 @@ test('with no rules every row is for review, and once every row is classified no
   // Nothing is waiting, so the handoff to the review queue does not print at all.
   await expect(page.getByText('waiting for a category')).toHaveCount(0)
   await expect(page.getByRole('link', { name: /^Review/ })).toHaveCount(0)
+})
+
+test('a row corrected in the preview imports as corrected, beside the rows the rules filed', async ({ page }) => {
+  const stamp = Date.now()
+  const accountName = `E2E Override ${stamp}`
+  const groceries = `E2E Ov Groceries ${stamp}`
+  const travel = `E2E Ov Travel ${stamp}`
+  const party = `E2E Ov Party ${stamp}`
+  const csv = [
+    'Posted Date,Reference,Payee,Amount',
+    '08/14/2026,8801,KROGER #442,-84.19',
+    '08/15/2026,8802,KROGER #118,-22.50',
+    '08/16/2026,8803,DELTA AIR LINES 0062,-412.80',
+  ].join('\r\n')
+
+  await logIn(page)
+  await addAccount(page, accountName)
+  const classify = await openRulesPage(page)
+  await writeRule(classify, { match: 'Contains', words: 'KROGER', account: accountName, category: groceries, needWant: 'Need' })
+  await writeRule(classify, { match: 'StartsWith', words: 'DELTA', account: accountName, category: travel })
+
+  await previewCsv(page, accountName, csv, { map: true })
+  await expect(entry(page, 'KROGER #442').locator('.preview-filed')).toHaveText(`${groceries} · Need · contains KROGER`)
+
+  // This one Kroger trip was for a party: a one-off, not a change to how Kroger is filed.
+  await entry(page, 'KROGER #442').getByRole('button', { name: 'What is this?' }).click()
+  const slip = page.locator('.row-slip')
+  await expect(slip).toContainText('Filed by the rule contains KROGER.')
+  await slip.getByLabel('This row only').check()
+  const category = slip.getByRole('combobox', { name: 'Category' })
+  await expect(category).toHaveValue(groceries)
+  await category.fill(party)
+  await category.press('Enter')
+  await expect(category).toHaveValue(party)
+  await slip.getByLabel('Need or want').selectOption('Want')
+  await slip.getByRole('button', { name: 'Save', exact: true }).click()
+
+  // Corrected outright, so the rule it overrode is no longer cited.
+  await expect(entry(page, 'KROGER #442').locator('.preview-filed')).toHaveText(`${party} · Want · your correction`)
+  await expect(entry(page, 'KROGER #118').locator('.preview-filed')).toHaveText(`${groceries} · Need · contains KROGER`)
+
+  await page.getByRole('button', { name: 'Import 3 rows' }).click()
+  await expect(page.getByRole('status')).toHaveText('Imported 3 · skipped 0 by a rule · skipped 0 as duplicates')
+  // Every row has a category — two from rules, one from the household — so nothing is waiting.
+  await expect(page.getByText('waiting for a category')).toHaveCount(0)
+
+  // The ledger holds the correction on its row, and the rules' filing on the rest.
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Transactions' }).click()
+  await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible()
+  await page.getByLabel('Filter by account').selectOption({ label: accountName })
+  const rows = page.locator('tbody tr')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.getByLabel('Category for KROGER #442').locator('option:checked')).toHaveText(party)
+  await expect(rows.getByLabel('Need or Want for KROGER #442')).toHaveValue('Want')
+  await expect(rows.getByLabel('Category for KROGER #118').locator('option:checked')).toHaveText(groceries)
+  await expect(rows.getByLabel('Need or Want for KROGER #118')).toHaveValue('Need')
+  await expect(rows.getByLabel('Category for DELTA AIR LINES 0062').locator('option:checked')).toHaveText(travel)
+
+  // And the rule the correction contradicted is exactly as it was written.
+  const rules = await openRulesPage(page)
+  const krogerRule = rules.getByRole('row').filter({ hasText: 'KROGER' }).filter({ hasText: accountName })
+  await expect(krogerRule).toContainText(`${groceries} · Need`)
+  await expect(krogerRule).not.toContainText(party)
 })

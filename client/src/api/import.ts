@@ -104,6 +104,7 @@ export function describeAssignments(rule: AssignmentRule): string {
  * A row going in carries what it will be written as — its category (or none), its Need/Want and
  * its tags — and `classifiedBy` names every rule that decided any of it, the way `skippedReason`
  * names the rule that struck a row. A row that is leaving has a null `needWant` and nothing else.
+ * `needWantGuessed` says no rule judged its Need/Want: the Want it carries is the import's guess.
  */
 export interface PreviewRow {
   date: string | null
@@ -117,6 +118,7 @@ export interface PreviewRow {
   needWant: NeedWant | null
   tags: { id: number; name: string }[]
   classifiedBy: string[]
+  needWantGuessed: boolean
 }
 
 export interface FullPreview {
@@ -141,19 +143,15 @@ export interface SecondLine {
 }
 
 /**
- * How a row going in will be filed. One order for every form: the category (or its absence), the
- * Need/Want and the tags; then `for review` while the row has no category; then the rule that decided
- * it — named in full when there is one, counted when there are several. The citation comes last so it
- * never reads as the cause of the review. Null for a row that is leaving.
+ * A one-off correction carried into the import: what row `row` (its place in the file, as the preview
+ * printed it) is written as instead of what the rules decided. The whole of it — a null category is
+ * "no category", on purpose. It never touches a rule.
  */
-export function filedAs(row: PreviewRow): SecondLine | null {
-  if (row.needWant === null) return null
-  const citation =
-    row.classifiedBy.length === 1 ? [row.classifiedBy[0]] : row.classifiedBy.length > 1 ? [`${row.classifiedBy.length} rules`] : []
-  return {
-    marks: [row.categoryName ?? 'No category', row.needWant, ...row.tags.map((tag) => `+${tag.name}`)],
-    notes: [...(row.categoryId === null ? ['for review'] : []), ...citation],
-  }
+export interface RowOverride {
+  row: number
+  categoryId: number | null
+  needWant: NeedWant
+  tagIds: number[]
 }
 
 /** What a confirmed import wrote, and what it left out and why. */
@@ -258,12 +256,18 @@ export const UPLOAD_NOT_HELD =
   'This upload is no longer held — it expired, or you have uploaded a newer file for this account since. Choose the file again to carry on.'
 
 /**
- * Writes the held file as transactions, through the account's saved mapping. Like the upload, a
+ * Writes the held file as transactions, through the account's saved mapping, with the household's
+ * one-off corrections from the preview in place of what the rules decided. Like the upload, a
  * refusal carries the server's own sentence — "2 rows could not be read…" — so it bypasses
  * apiClient to keep it.
  */
-async function confirm(token: string): Promise<ImportResult> {
-  const response = await fetch(`/api/import/previews/${token}/confirm`, { method: 'POST', credentials: 'include' })
+async function confirm(token: string, overrides: RowOverride[] = []): Promise<ImportResult> {
+  const response = await fetch(`/api/import/previews/${token}/confirm`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ overrides }),
+  })
 
   if (!response.ok) {
     throw new ApiError(
