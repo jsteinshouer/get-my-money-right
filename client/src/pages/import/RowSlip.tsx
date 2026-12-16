@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import type { Account } from '../../api/accounts'
 import { ApiError } from '../../api/client'
-import { importApi, type AssignmentRule, type IgnoreRule, type PreviewRow } from '../../api/import'
+import { importApi, RULE_ALREADY_WRITTEN, type AssignmentRule, type IgnoreRule, type PreviewRow } from '../../api/import'
 import type { NeedWant } from '../../api/transactions'
 import { AppliesTo, type MatchDraft, type Reach } from '../../components/AppliesTo'
 import { CategoryCombobox } from '../../components/CategoryCombobox'
@@ -15,8 +15,6 @@ export type SlipSaved =
   | { reach: 'one'; correction: Correction | null }
   | { reach: 'rule'; rule: AssignmentRule }
   | { reach: 'skip'; rule: IgnoreRule }
-
-const ALREADY_WRITTEN = 'That rule is already written — same words, same kind of match, same accounts.'
 
 /**
  * At the row, one question — what is this? — and the rule is just how far the answer reaches. The
@@ -128,7 +126,7 @@ export function RowSlip({
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setMatchError(ALREADY_WRITTEN)
+        setMatchError(RULE_ALREADY_WRITTEN)
       } else {
         setError(
           err instanceof ApiError && err.status === 404

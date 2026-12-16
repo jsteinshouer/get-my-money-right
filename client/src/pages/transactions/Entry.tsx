@@ -5,8 +5,7 @@ import type { Transaction, TransactionInput } from '../../api/transactions'
 import { CategorySelect } from '../../components/CategorySelect'
 import { CorrectionSlip, type Correction } from '../../components/CorrectionSlip'
 import { NeedWantSelect } from '../../components/NeedWantSelect'
-
-const COLUMN_COUNT = 9
+import { COLUMN_COUNT } from './columns'
 
 /** One line of the ledger, and — while it is being corrected — the slip written beneath it. */
 export function Entry({

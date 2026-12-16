@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { accountsApi, type Account } from '../api/accounts'
 import { ApiError } from '../api/client'
 import { categoriesApi, type Category } from '../api/categories'
@@ -9,6 +9,8 @@ import { TagCombobox } from '../components/TagCombobox'
 import { AddTransaction } from './transactions/AddTransaction'
 import { Entry } from './transactions/Entry'
 import { Filters } from './transactions/Filters'
+import { RuleNote } from './transactions/RuleNote'
+import { useRuleNote } from './transactions/useRuleNote'
 import { useTransactionFilters } from './transactions/useTransactionFilters'
 
 export function TransactionsPage() {
@@ -28,6 +30,9 @@ export function TransactionsPage() {
   const [applying, setApplying] = useState(false)
 
   const [filters, setFilters] = useTransactionFilters()
+  const ruleNote = useRuleNote(transactions)
+  const shown = ruleNote.shown
+  const clearRuleNote = ruleNote.clear
 
   const loadTags = useCallback(async () => {
     setTags(await tagsApi.fetchAll())
@@ -68,10 +73,12 @@ export function TransactionsPage() {
     void load()
   }, [load])
 
-  // A selection only means anything against the list it was made on, so changing the filters drops it.
+  // A selection only means anything against the list it was made on, so changing the filters drops
+  // it — and a rule's note, whose entry may not be in the new list to sit beneath.
   useEffect(() => {
     setSelectedIds([])
-  }, [filters])
+    clearRuleNote()
+  }, [filters, clearRuleNote])
 
   async function createTag(name: string): Promise<Tag | null> {
     setError(null)
@@ -124,22 +131,28 @@ export function TransactionsPage() {
       setPendingCorrectId(transactionId)
       return
     }
+    ruleNote.dismissIfAnswered()
     setCorrectingId(transactionId)
   }
 
   async function saveCorrection(transaction: Transaction, correction: Correction) {
     setError(null)
     setSavingCorrection(true)
+    const at = shown?.findIndex((t) => t.id === transaction.id) ?? 0
     try {
       await transactionsApi.update(transaction.id, correction.input)
     } catch (err) {
       setSavingCorrection(false)
-      setError(
+      const why =
         err instanceof ApiError && err.status === 409
           ? 'That account or category no longer exists.'
-          : 'Failed to save the correction.',
-      )
+          : 'Failed to save the correction.'
+      setError(correction.rule ? `The rule is saved for future imports, but the entry itself was not corrected. ${why}` : why)
       return
+    }
+
+    if (correction.rule) {
+      ruleNote.open({ ...transaction, ...correction.input, tagIds: correction.tagIds }, at, correction.rule)
     }
 
     // Tags live behind their own assign/remove endpoints, so only what actually changed is sent.
@@ -208,13 +221,10 @@ export function TransactionsPage() {
       .filter((name): name is string => name !== undefined)
   }
 
-  const total = useMemo(
-    () => (transactions ?? []).reduce((sum, transaction) => sum + transaction.amount, 0),
-    [transactions],
-  )
+  const total = useMemo(() => (shown ?? []).reduce((sum, transaction) => sum + transaction.amount, 0), [shown])
 
-  const allSelected = transactions !== null && transactions.length > 0 && selectedIds.length === transactions.length
-  const pendingCorrectTarget = transactions?.find((t) => t.id === pendingCorrectId) ?? null
+  const allSelected = shown !== null && shown.length > 0 && selectedIds.length === shown.length
+  const pendingCorrectTarget = shown?.find((t) => t.id === pendingCorrectId) ?? null
 
   return (
     <>
@@ -282,9 +292,9 @@ export function TransactionsPage() {
         </div>
       )}
 
-      {transactions === null ? (
+      {shown === null ? (
         <p aria-busy="true">Loading…</p>
-      ) : transactions.length === 0 ? (
+      ) : shown.length === 0 ? (
         <p>
           {filters.uncategorized
             ? 'Nothing is waiting for a category.'
@@ -300,7 +310,7 @@ export function TransactionsPage() {
                     type="checkbox"
                     aria-label="Select all transactions"
                     checked={allSelected}
-                    onChange={(e) => setSelectedIds(e.target.checked ? transactions.map((t) => t.id) : [])}
+                    onChange={(e) => setSelectedIds(e.target.checked ? shown.map((t) => t.id) : [])}
                   />
                 </th>
                 <th scope="col" className="col-date">Date</th>
@@ -314,44 +324,53 @@ export function TransactionsPage() {
               </tr>
             </thead>
             <tbody>
-              {transactions.map((transaction) => (
-                <Entry
-                  key={transaction.id}
-                  transaction={transaction}
-                  accounts={accounts}
-                  categories={categories}
-                  tags={tags}
-                  accountName={accountName}
-                  tagNames={tagNames}
-                  busy={busyRowId === transaction.id}
-                  correcting={correctingId === transaction.id}
-                  selected={selectedIds.includes(transaction.id)}
-                  savingCorrection={savingCorrection}
-                  onSelect={(checked) =>
-                    setSelectedIds(
-                      checked
-                        ? [...selectedIds, transaction.id]
-                        : selectedIds.filter((id) => id !== transaction.id),
-                    )
-                  }
-                  onReclassify={reclassify}
-                  onCorrect={() => requestCorrection(transaction.id)}
-                  onCancelCorrection={() => {
-                    setCorrectingId(null)
-                    setCorrectionDirty(false)
-                  }}
-                  onDirtyChange={setCorrectionDirty}
-                  onSaveCorrection={(correction) => void saveCorrection(transaction, correction)}
-                  onCreateTag={createTag}
-                  onDelete={() => setDeleting(transaction)}
-                />
+              {shown.map((transaction) => (
+                <Fragment key={transaction.id}>
+                  <Entry
+                    transaction={transaction}
+                    accounts={accounts}
+                    categories={categories}
+                    tags={tags}
+                    accountName={accountName}
+                    tagNames={tagNames}
+                    busy={busyRowId === transaction.id}
+                    correcting={correctingId === transaction.id}
+                    selected={selectedIds.includes(transaction.id)}
+                    savingCorrection={savingCorrection}
+                    onSelect={(checked) =>
+                      setSelectedIds(
+                        checked
+                          ? [...selectedIds, transaction.id]
+                          : selectedIds.filter((id) => id !== transaction.id),
+                      )
+                    }
+                    onReclassify={reclassify}
+                    onCorrect={() => requestCorrection(transaction.id)}
+                    onCancelCorrection={() => {
+                      setCorrectingId(null)
+                      setCorrectionDirty(false)
+                    }}
+                    onDirtyChange={setCorrectionDirty}
+                    onSaveCorrection={(correction) => void saveCorrection(transaction, correction)}
+                    onCreateTag={createTag}
+                    onDelete={() => setDeleting(transaction)}
+                  />
+                  {ruleNote.note?.entry.id === transaction.id && (
+                    <RuleNote
+                      key={ruleNote.note.rule.id}
+                      rule={ruleNote.note.rule}
+                      onAnswered={ruleNote.markAnswered}
+                      onApplied={load}
+                    />
+                  )}
+                </Fragment>
               ))}
             </tbody>
             <tfoot>
               <tr className="ledger-close">
                 <td className="col-select" />
                 <td colSpan={4}>
-                  {transactions.length} {transactions.length === 1 ? 'entry' : 'entries'} shown
+                  {shown.length} {shown.length === 1 ? 'entry' : 'entries'} shown
                 </td>
                 <td className="money">{total.toFixed(2)}</td>
                 <td className="col-needwant" />

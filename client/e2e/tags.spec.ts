@@ -77,7 +77,7 @@ test('a tag written onto a transaction is created in place and filters the list'
   // without leaving the page for the tag manager.
   await entryRow(page, taggedDescription).getByRole('button', { name: 'Correct' }).click()
   const slip = page.getByRole('row').filter({ has: page.getByRole('heading', { name: 'Correcting this entry' }) })
-  await expect(slip.getByLabel('Description')).toHaveValue(taggedDescription)
+  await expect(slip.getByLabel('Description', { exact: true })).toHaveValue(taggedDescription)
 
   const tagInput = slip.getByRole('combobox', { name: 'Add a tag' })
   await tagInput.fill(tagName)
