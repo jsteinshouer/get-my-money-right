@@ -252,6 +252,7 @@ public class ReadAllRowsTests : IClassFixture<BudgetApiFactory>
         Assert.Equal(NeedWant.Need, kroger.NeedWant);
         Assert.Empty(kroger.Tags);
         Assert.Equal(["contains KROGER"], kroger.ClassifiedBy);
+        Assert.False(kroger.NeedWantGuessed);
 
         // Two rules contributed, so both are cited — the category from one, the tag from the other.
         var delta = result.Rows.Single(r => r.Description == "DELTA AIR LINES 0062");
@@ -259,6 +260,9 @@ public class ReadAllRowsTests : IClassFixture<BudgetApiFactory>
         Assert.Equal(NeedWant.Want, delta.NeedWant);
         Assert.Equal(vacationName, Assert.Single(delta.Tags).Name);
         Assert.Equal(["starts with DELTA", "contains AIR LINES"], delta.ClassifiedBy);
+        // Filed by a rule, but no rule judged it: its Want is still the import's guess, and a rule
+        // written from this row must not mistake that guess for the household's judgment.
+        Assert.True(delta.NeedWantGuessed);
 
         // Nobody taught the app about this one: no category, the import's Want, and no rule to cite.
         var traderJoes = result.Rows.Single(r => r.Description == "TRADER JOE'S #221");
@@ -266,11 +270,13 @@ public class ReadAllRowsTests : IClassFixture<BudgetApiFactory>
         Assert.Null(traderJoes.CategoryName);
         Assert.Equal(NeedWant.Want, traderJoes.NeedWant);
         Assert.Empty(traderJoes.ClassifiedBy);
+        Assert.True(traderJoes.NeedWantGuessed);
 
         var shell = result.Rows.Single(r => r.Description == "SHELL OIL 5578");
         Assert.Null(shell.CategoryId);
         Assert.Equal(NeedWant.Need, shell.NeedWant);
         Assert.Equal(["starts with SHELL"], shell.ClassifiedBy);
+        Assert.False(shell.NeedWantGuessed);
 
         Assert.Equal(5, result.WillImportCount);
         Assert.Equal(2, result.CategorizedCount);

@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 
 /** One month's export with two rows the household never wants: an autopay and a transfer. */
 const NOISY_CSV = [
@@ -103,8 +103,21 @@ test('a rule written on the rules page strikes the matching row in the preview',
   await expect(entry(page, 'KROGER #442')).toHaveAttribute('data-skipped', 'false')
   await expectTally(page, 4, 1)
 
-  // A struck row offers no per-row escape hatch: if the strike is wrong, the rule is wrong.
-  await expect(autopay.getByRole('button', { name: 'Ignore rows like this' })).toHaveCount(0)
+  // A struck row still carries the one question, and its slip opens on the branch that caught it —
+  // naming the rule, so an over-broad one is reachable from the very row it caught. There is still
+  // no per-row un-skip: if the strike is wrong, the rule is wrong.
+  await expect(autopay.getByRole('button', { name: 'What is this?' })).toHaveCount(1)
+  await autopay.getByRole('button', { name: 'What is this?' }).click()
+  const slip = page.locator('.row-slip')
+  await expect(slip.getByLabel('Skip rows like this instead')).toBeChecked()
+  await expect(slip.getByLabel('This row only')).toHaveCount(0)
+  await expect(slip).toContainText('Skipped by the rule contains AUTOPAY')
+  await expect(slip.getByRole('link', { name: 'Import rules' })).toBeVisible()
+  // The answer's fields are disabled on the skip branch, not hidden, so the slip does not resize.
+  await expect(slip.getByLabel('Need or want')).toBeDisabled()
+  await expect(slip.getByRole('combobox', { name: 'Category' })).toBeDisabled()
+  await slip.getByRole('button', { name: 'Cancel' }).click()
+  await expect(slip).toHaveCount(0)
 })
 
 test('a rule written from a preview row strikes that row in place', async ({ page }) => {
@@ -118,13 +131,14 @@ test('a rule written from a preview row strikes that row in place', async ({ pag
 
   const transfer = entry(page, 'TRANSFER TO SAVINGS')
   await expect(transfer).toHaveAttribute('data-skipped', 'false')
-  await transfer.getByRole('button', { name: 'Ignore rows like this' }).click()
+  await transfer.getByRole('button', { name: 'What is this?' }).click()
+  await page.getByLabel('Skip rows like this instead').check()
 
   // The rule is born from the row: its words are the description the row is showing, and its
   // scope is the account being imported.
   await expect(page.getByLabel('These words')).toHaveValue('TRANSFER TO SAVINGS')
   await expect(page.locator('.preview-slip').getByLabel('For')).toHaveValue(/\d+/)
-  await page.getByRole('button', { name: 'Add rule' }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
 
   // The payoff: the row strikes itself where it stands, with no navigation.
   await expect(transfer).toHaveAttribute('data-skipped', 'true')
@@ -143,9 +157,10 @@ test('deleting a rule un-strikes the rows it was catching', async ({ page }) => 
   await previewCsv(page, accountName)
 
   const shell = entry(page, 'SHELL OIL 5578')
-  await shell.getByRole('button', { name: 'Ignore rows like this' }).click()
+  await shell.getByRole('button', { name: 'What is this?' }).click()
+  await page.getByLabel('Skip rows like this instead').check()
   await page.getByLabel('These words').fill('SHELL OIL')
-  await page.getByRole('button', { name: 'Add rule' }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(shell).toHaveAttribute('data-skipped', 'true')
   await expectTally(page, 4, 1)
 
@@ -171,16 +186,17 @@ test('a rule that catches every row says so, and an empty rule is refused at the
   await addAccount(page, accountName)
   await previewCsv(page, accountName, ALL_NOISE_CSV)
 
-  await entry(page, 'POINTS REDEMPTION').getByRole('button', { name: 'Ignore rows like this' }).click()
+  await entry(page, 'POINTS REDEMPTION').getByRole('button', { name: 'What is this?' }).click()
+  await page.getByLabel('Skip rows like this instead').check()
 
   // Whitespace alone is not a rule, and the refusal is named beside the field it belongs to.
   await page.getByLabel('These words').fill('   ')
-  await page.getByRole('button', { name: 'Add rule' }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(page.locator('.field-error')).toContainText('Type the words the rule should look for')
 
   // One word both rows carry, so the rule catches the whole file.
   await page.getByLabel('These words').fill('POINTS')
-  await page.getByRole('button', { name: 'Add rule' }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
 
   await expectTally(page, 0, 2)
   // Nothing left to import is named as the diagnosis it is, and the over-broad rule is quoted.
@@ -219,9 +235,14 @@ test('a row that cannot be read keeps its description and can still seed a rule'
   // a description the app can read perfectly well is exactly what a rule matches on.
   const autopay = entry(page, 'AUTOPAY THANK YOU')
   await expect(autopay).toContainText('is not a date')
-  await autopay.getByRole('button', { name: 'Ignore rows like this' }).click()
+  await autopay.getByRole('button', { name: 'What is this?' }).click()
+  // There is nothing to classify on a row that will not read, so there is no one-off to make — but
+  // both rule branches stay reachable, the rule preselected.
+  await expect(page.getByLabel('This row only')).toHaveCount(0)
+  await expect(page.getByLabel('Every row where the description')).toBeChecked()
+  await page.getByLabel('Skip rows like this instead').check()
   await expect(page.getByLabel('These words')).toHaveValue('AUTOPAY THANK YOU')
-  await page.getByRole('button', { name: 'Add rule' }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
 
   // Struck, and the parse error is gone: the row is leaving either way, and two reasons would
   // read as two problems.
@@ -229,4 +250,176 @@ test('a row that cannot be read keeps its description and can still seed a rule'
   await expect(autopay).toContainText('Skipped · contains AUTOPAY THANK YOU')
   await expect(autopay).not.toContainText('is not a date')
   await expectTally(page, 0, 1)
+})
+
+// --- "What is this?" — one slip, three outcomes (ticket 15) -----------------------------------------
+
+/** Two trips to one grocer, so a rule written from one row has the rest of the file to reach. */
+const GROCER_CSV = [
+  'Posted Date,Reference,Payee,Amount',
+  '08/14/2026,7701,KROGER #442,-84.19',
+  '08/15/2026,7702,SHELL OIL 5578,-41.02',
+  '08/16/2026,7703,KROGER #118,-22.50',
+  "08/17/2026,7704,TRADER JOE'S #221,-63.40",
+].join('\r\n')
+
+/** Write a category into the slip's combobox, creating it on the spot when it is new. */
+async function writeCategory(slip: Locator, name: string) {
+  const category = slip.getByRole('combobox', { name: 'Category' })
+  await category.fill(name)
+  await category.press('Enter')
+  await expect(category).toHaveValue(name)
+}
+
+function filed(page: Page, description: string) {
+  return entry(page, description).locator('.preview-filed')
+}
+
+test('this row only corrects one row in place, and reads nothing else', async ({ page }) => {
+  const stamp = Date.now()
+  const accountName = `E2E One Off ${stamp}`
+  const party = `E2E Party ${stamp}`
+
+  await logIn(page)
+  await addAccount(page, accountName)
+  await previewCsv(page, accountName, GROCER_CSV)
+  await expect(filed(page, 'KROGER #442')).toHaveText('No category · Want · for review')
+
+  // A one-off reads nothing: the file is not sent back through the server for it.
+  let rereads = 0
+  page.on('request', (request) => {
+    if (request.url().match(/\/api\/import\/previews\/[^/]+\/rows$/)) rereads += 1
+  })
+
+  await entry(page, 'KROGER #442').getByRole('button', { name: 'What is this?' }).click()
+  const slip = page.locator('.row-slip')
+  // The rule is the answer that reaches furthest, so it is preselected.
+  await expect(slip.getByLabel('Every row where the description')).toBeChecked()
+  await slip.getByLabel('This row only').check()
+  // The match clause stays on screen, disabled, so the slip does not resize.
+  await expect(slip.getByLabel('These words')).toBeDisabled()
+  await writeCategory(slip, party)
+  await slip.getByLabel('Need or want').selectOption('Need')
+  await slip.getByRole('button', { name: 'Save', exact: true }).click()
+
+  // The row re-reads with the household's own mark, in their ink; its neighbour is untouched.
+  await expect(slip).toHaveCount(0)
+  await expect(filed(page, 'KROGER #442')).toHaveText(`${party} · Need · your correction`)
+  await expect(entry(page, 'KROGER #442').locator('.preview-corrected')).toHaveText('· your correction')
+  await expect(filed(page, 'KROGER #118')).toHaveText('No category · Want · for review')
+  await expect(entry(page, 'KROGER #442')).toBeFocused()
+
+  // The counts take the correction in: one row filed by hand, one fewer for review.
+  const tally = page.locator('.exceptions')
+  await expect(tally.locator('.exception', { hasText: 'Categorized by you' })).toContainText('1')
+  await expectTally(page, 3, 0)
+  await expect(page.locator('.reading-count')).toHaveText(
+    '0 categorized by a rule · 1 categorized by you · 3 for review · 0 skipped by a rule · 0 already imported',
+  )
+  expect(rereads).toBe(0)
+})
+
+test('every row where… writes a rule from the row, and the rest of the file reclassifies', async ({ page }) => {
+  const stamp = Date.now()
+  const accountName = `E2E Rule From Row ${stamp}`
+  const groceries = `E2E Row Groceries ${stamp}`
+
+  await logIn(page)
+  await addAccount(page, accountName)
+  await previewCsv(page, accountName, GROCER_CSV)
+
+  // First a one-off on this very row, judging it a Need — then a rule from the same row.
+  await entry(page, 'KROGER #442').getByRole('button', { name: 'What is this?' }).click()
+  let slip = page.locator('.row-slip')
+  await slip.getByLabel('This row only').check()
+  await slip.getByLabel('Need or want').selectOption('Need')
+  await slip.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(filed(page, 'KROGER #442')).toHaveText('No category · Need · for review · your correction')
+
+  await entry(page, 'KROGER #442').getByRole('button', { name: 'What is this?' }).click()
+  slip = page.locator('.row-slip')
+  await expect(slip.getByLabel('Every row where the description')).toBeChecked()
+  // Prefilled from the row: its description as the preview prints it, scoped to this account, and
+  // what the row is now — the household's Need, but never the import's guessed Want.
+  await expect(slip.getByLabel('These words')).toHaveValue('KROGER #442')
+  await expect(slip.getByLabel('For')).not.toHaveValue('')
+  await expect(slip.getByLabel('Need or want')).toHaveValue('Need')
+
+  // A rule that sets nothing cannot be saved, and the reason is printed, not hovered.
+  await slip.getByLabel('Need or want').selectOption('')
+  await expect(slip.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+  await expect(slip.locator('.rule-reason')).toHaveText('Set a category, Need or Want, or a tag to save this rule')
+
+  await slip.getByLabel('These words').fill('KROGER')
+  await writeCategory(slip, groceries)
+  await slip.getByRole('button', { name: 'Save', exact: true }).click()
+
+  // The whole file re-reads: both Kroger rows are filed by the new rule, in place. On the row it
+  // was written from, the rule took the category; the household's Need — a field the rule left
+  // alone — keeps their mark.
+  await expect(filed(page, 'KROGER #118')).toHaveText(`${groceries} · Want · contains KROGER`)
+  await expect(filed(page, 'KROGER #442')).toHaveText(`${groceries} · Need · contains KROGER · your correction`)
+  await expect(filed(page, 'SHELL OIL 5578')).toHaveText('No category · Want · for review')
+  const tally = page.locator('.exceptions')
+  await expect(tally.locator('.exception', { hasText: 'Categorized by a rule' })).toContainText('2')
+  await expectTally(page, 2, 0)
+
+  // The same rule again, from the other row: refused at the words, and the slip stays open.
+  await entry(page, 'KROGER #118').getByRole('button', { name: 'What is this?' }).click()
+  slip = page.locator('.row-slip')
+  await slip.getByLabel('These words').fill('KROGER')
+  await expect(slip.getByRole('combobox', { name: 'Category' })).toHaveValue(groceries)
+  await slip.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(slip.getByLabel('These words')).toHaveAttribute('aria-invalid', 'true')
+  await expect(slip.locator('.field-error')).toHaveText(
+    'That rule is already written — same words, same kind of match, same accounts.',
+  )
+
+  // A rule that reaches nothing in this file is saved, and says so where the slip was.
+  await slip.getByLabel('These words').fill('NO SUCH PAYEE')
+  await slip.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(slip).toHaveCount(0)
+  await expect(page.locator('.preview-slip-note')).toHaveText('Saved. Nothing in this file matches it.')
+  await expectTally(page, 2, 0)
+})
+
+test('a rule from a row that matches every row is named as too broad', async ({ page }) => {
+  const stamp = Date.now()
+  const accountName = `E2E Broad Assign ${stamp}`
+  const rewards = `E2E Rewards ${stamp}`
+
+  await logIn(page)
+  await addAccount(page, accountName)
+  await previewCsv(page, accountName, ALL_NOISE_CSV)
+
+  await entry(page, 'POINTS REDEMPTION').getByRole('button', { name: 'What is this?' }).click()
+  const slip = page.locator('.row-slip')
+  await slip.getByLabel('These words').fill('POINTS')
+  await writeCategory(slip, rewards)
+  await slip.getByRole('button', { name: 'Save', exact: true }).click()
+
+  const warning = page.getByRole('alert').filter({ hasText: 'Every row in this file matches' })
+  await expect(warning).toContainText('contains POINTS')
+  await expect(filed(page, 'POINTS ADJUSTMENT')).toHaveText(`${rewards} · Want · contains POINTS`)
+})
+
+test('skip rows like this instead strikes the row and every row like it', async ({ page }) => {
+  const accountName = `E2E Skip Branch ${Date.now()}`
+
+  await logIn(page)
+  await addAccount(page, accountName)
+  await previewCsv(page, accountName, GROCER_CSV)
+
+  await entry(page, 'KROGER #118').getByRole('button', { name: 'What is this?' }).click()
+  const slip = page.locator('.row-slip')
+  await slip.getByLabel('Skip rows like this instead').check()
+  await expect(slip.getByLabel('Need or want')).toBeDisabled()
+  await slip.getByLabel('These words').fill('KROGER')
+  await slip.getByRole('button', { name: 'Save', exact: true }).click()
+
+  await expect(entry(page, 'KROGER #118')).toHaveAttribute('data-skipped', 'true')
+  await expect(entry(page, 'KROGER #118')).toHaveAttribute('data-strike', 'draw')
+  await expect(entry(page, 'KROGER #442')).toHaveAttribute('data-skipped', 'true')
+  await expect(entry(page, 'KROGER #442')).toContainText('Skipped · contains KROGER')
+  await expectTally(page, 2, 2)
 })

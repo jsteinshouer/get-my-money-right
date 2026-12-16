@@ -58,9 +58,10 @@ test('a re-read that fails keeps the last reading on screen, and trying again re
 
   // The server faults on the re-read a new rule sets off — the file is still held.
   await page.route(READ_ALL_ROWS, (route) => route.fulfill({ status: 500 }))
-  await entry(page, 'AUTOPAY THANK YOU').getByRole('button', { name: 'Ignore rows like this' }).click()
+  await entry(page, 'AUTOPAY THANK YOU').getByRole('button', { name: 'What is this?' }).click()
+  await page.getByLabel('Skip rows like this instead').check()
   await page.getByLabel('These words').fill('AUTOPAY')
-  await page.getByRole('button', { name: 'Add rule' }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
 
   // Said for what it is, over the rows as they last read — nobody is sent back for the file.
   await expect(page.getByRole('alert')).toHaveText(

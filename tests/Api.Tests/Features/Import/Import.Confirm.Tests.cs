@@ -386,6 +386,153 @@ public class ConfirmTests : IClassFixture<BudgetApiFactory>
         Assert.Equal(NeedWant.Want, kroger.NeedWant);
     }
 
+    // --- per-row overrides from the preview (ticket 15). A row is named by its place in the file, the
+    // same index the preview printed it at. assignment-match.csv: 0 KROGER, 1 DELTA, 2 AUTOPAY,
+    // 3 TRADER JOE'S, 4 SHELL.
+
+    [Fact]
+    public async Task Confirm_WithAnOverrideOnOneRow_WritesItThereAndLeavesTheRulesAndOtherRowsAlone()
+    {
+        var client = await LoggedInClientAsync(_factory);
+        var accountId = await CreateAccountAsync(client, $"Override {Guid.NewGuid():N}");
+        var groceries = await CreateCategoryAsync(client, $"Groceries {Guid.NewGuid():N}");
+        var fuel = await CreateCategoryAsync(client, $"Fuel {Guid.NewGuid():N}");
+        var dining = await CreateCategoryAsync(client, $"Dining {Guid.NewGuid():N}");
+        var party = await CreateTagAsync(client, $"Party {Guid.NewGuid():N}");
+        var kroger = await CreateAssignmentRuleAsync(client, new CreateAssignmentRule.Command(
+            accountId, "KROGER", IgnoreMatchType.Contains, groceries, NeedWant.Need, []));
+        var shell = await CreateAssignmentRuleAsync(client, new CreateAssignmentRule.Command(
+            accountId, "SHELL", IgnoreMatchType.StartsWith, fuel, NeedWant.Need, []));
+        var rulesBefore = await AssignmentRulesOnAsync(client, accountId);
+        await SaveMappingAsync(client, accountId, SignedAmountMapping());
+        var preview = await UploadOkAsync(client, accountId, "assignment-match.csv");
+
+        // This one Kroger trip was party food: a one-off, not a change to how Kroger is filed.
+        var result = await ConfirmOkAsync(client, preview.Token, new Confirm.Command(
+            [new Confirm.Override(0, dining, NeedWant.Want, [party])]));
+
+        Assert.Equal(new Confirm.Response(5, 0, 0), result);
+        var stored = await TransactionsOnAsync(client, accountId);
+        var krogerRow = stored.Single(t => t.Description == "KROGER #442");
+        Assert.Equal(dining, krogerRow.CategoryId);
+        Assert.Equal(NeedWant.Want, krogerRow.NeedWant);
+        Assert.Equal([party], krogerRow.TagIds);
+
+        // Every other row is written as its rules decided.
+        var shellRow = stored.Single(t => t.Description == "SHELL OIL 5578");
+        Assert.Equal(fuel, shellRow.CategoryId);
+        Assert.Equal(NeedWant.Need, shellRow.NeedWant);
+        var traderJoes = stored.Single(t => t.Description == "TRADER JOE'S #221");
+        Assert.Null(traderJoes.CategoryId);
+        Assert.Equal(NeedWant.Want, traderJoes.NeedWant);
+
+        // The correction never wrote back to the rule it contradicted.
+        Assert.Equivalent(rulesBefore, await AssignmentRulesOnAsync(client, accountId), strict: true);
+        Assert.Contains(await AssignmentRulesOnAsync(client, accountId), r => r.Id == kroger.Id && r.CategoryId == groceries);
+        Assert.Contains(await AssignmentRulesOnAsync(client, accountId), r => r.Id == shell.Id && r.CategoryId == fuel);
+    }
+
+    [Fact]
+    public async Task Confirm_WithAnOverrideThatClearsTheCategory_WritesTheRowUncategorized()
+    {
+        var client = await LoggedInClientAsync(_factory);
+        var accountId = await CreateAccountAsync(client, $"Override Clear {Guid.NewGuid():N}");
+        var groceries = await CreateCategoryAsync(client, $"Groceries {Guid.NewGuid():N}");
+        await CreateAssignmentRuleAsync(client, new CreateAssignmentRule.Command(
+            accountId, "KROGER", IgnoreMatchType.Contains, groceries, NeedWant.Need, []));
+        await SaveMappingAsync(client, accountId, SignedAmountMapping());
+        var preview = await UploadOkAsync(client, accountId, "assignment-match.csv");
+
+        await ConfirmOkAsync(client, preview.Token, new Confirm.Command(
+            [new Confirm.Override(0, null, NeedWant.Need, [])]));
+
+        // Sent to the review queue on purpose: the household wants to look at this one later.
+        var kroger = (await TransactionsOnAsync(client, accountId)).Single(t => t.Description == "KROGER #442");
+        Assert.Null(kroger.CategoryId);
+        Assert.Equal(NeedWant.Need, kroger.NeedWant);
+    }
+
+    [Fact]
+    public async Task Confirm_WithAnOverrideOnARowThatIsLeaving_DoesNotBringItBack()
+    {
+        var client = await LoggedInClientAsync(_factory);
+        var accountId = await CreateAccountAsync(client, $"Override Struck {Guid.NewGuid():N}");
+        var bills = await CreateCategoryAsync(client, $"Bills {Guid.NewGuid():N}");
+        await CreateIgnoreRuleAsync(client, accountId, "AUTOPAY", IgnoreMatchType.Contains);
+        await SaveMappingAsync(client, accountId, SignedAmountMapping());
+        var preview = await UploadOkAsync(client, accountId, "assignment-match.csv");
+
+        // The rule was written after the correction was made: the strike wins, and the override is moot.
+        var result = await ConfirmOkAsync(client, preview.Token, new Confirm.Command(
+            [new Confirm.Override(2, bills, NeedWant.Need, [])]));
+
+        Assert.Equal(new Confirm.Response(4, 1, 0), result);
+        Assert.DoesNotContain(await TransactionsOnAsync(client, accountId), t => t.Description == "AUTOPAY THANK YOU");
+    }
+
+    [Fact]
+    public async Task Confirm_WithAnOverrideNamingACategoryThatIsGone_RefusesAndWritesNothing()
+    {
+        var client = await LoggedInClientAsync(_factory);
+        var accountId = await CreateAccountAsync(client, $"Override Gone {Guid.NewGuid():N}");
+        await SaveMappingAsync(client, accountId, SignedAmountMapping());
+        var preview = await UploadOkAsync(client, accountId, "assignment-match.csv");
+
+        var response = await ConfirmAsync(client, preview.Token, new Confirm.Command(
+            [new Confirm.Override(0, int.MaxValue, NeedWant.Need, [])]));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(await TransactionsOnAsync(client, accountId));
+        // Refused before the file was consumed, so the household can correct and try again.
+        await ConfirmOkAsync(client, preview.Token);
+    }
+
+    [Fact]
+    public async Task Confirm_WithAnOverrideNamingATagThatIsGone_RefusesAndWritesNothing()
+    {
+        var client = await LoggedInClientAsync(_factory);
+        var accountId = await CreateAccountAsync(client, $"Override Tag Gone {Guid.NewGuid():N}");
+        await SaveMappingAsync(client, accountId, SignedAmountMapping());
+        var preview = await UploadOkAsync(client, accountId, "assignment-match.csv");
+
+        var response = await ConfirmAsync(client, preview.Token, new Confirm.Command(
+            [new Confirm.Override(0, null, NeedWant.Want, [int.MaxValue])]));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(await TransactionsOnAsync(client, accountId));
+    }
+
+    [Fact]
+    public async Task Confirm_WithTwoOverridesForOneRow_IsRefused()
+    {
+        var client = await LoggedInClientAsync(_factory);
+        var accountId = await CreateAccountAsync(client, $"Override Twice {Guid.NewGuid():N}");
+        await SaveMappingAsync(client, accountId, SignedAmountMapping());
+        var preview = await UploadOkAsync(client, accountId, "assignment-match.csv");
+
+        var response = await ConfirmAsync(client, preview.Token, new Confirm.Command(
+            [new Confirm.Override(0, null, NeedWant.Want, []), new Confirm.Override(0, null, NeedWant.Need, [])]));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(await TransactionsOnAsync(client, accountId));
+    }
+
+    private static Task<HttpResponseMessage> ConfirmAsync(HttpClient client, string token, Confirm.Command command) =>
+        client.PostAsJsonAsync($"/api/import/previews/{token}/confirm", command, TestClientExtensions.JsonOptions);
+
+    private static async Task<Confirm.Response> ConfirmOkAsync(HttpClient client, string token, Confirm.Command command)
+    {
+        var response = await ConfirmAsync(client, token, command);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<Confirm.Response>(TestClientExtensions.JsonOptions))!;
+    }
+
+    private static async Task<List<FetchAllAssignmentRules.Response>> AssignmentRulesOnAsync(HttpClient client, int accountId) =>
+        (await client.GetFromJsonAsync<List<FetchAllAssignmentRules.Response>>(
+            "/api/import/assignment-rules", TestClientExtensions.JsonOptions))!
+        .Where(r => r.AccountId == accountId)
+        .ToList();
+
     private static Task<HttpResponseMessage> ConfirmAsync(HttpClient client, string token) =>
         client.PostAsync($"/api/import/previews/{token}/confirm", null);
 

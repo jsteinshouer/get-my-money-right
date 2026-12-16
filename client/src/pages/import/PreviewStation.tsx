@@ -1,12 +1,23 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import type { Account } from '../../api/accounts'
-import { filedAs, importApi, type ImportResult, type MappingDraft, type SecondLine, type UploadPreview } from '../../api/import'
+import { importApi, matchTypeLabel, type ImportResult, type MappingDraft, type UploadPreview } from '../../api/import'
 import { transactionsApi } from '../../api/transactions'
-import { IgnoreRuleForm } from '../../components/IgnoreRuleForm'
+import { afterRule, extentOf, filedLine, overridesFor, tallyOf, type Correction, type Extent } from './corrections'
 import { importFailure } from './failures'
 import { ImportedClose, PreviewClose } from './PreviewClose'
 import { ReadingLine } from './ReadingLine'
+import { RowSlip, type SlipSaved } from './RowSlip'
+import { SecondLineText } from './SecondLineText'
+import { useLedgerNames } from './useLedgerNames'
 import { usePreviewReading } from './usePreviewReading'
+
+/** Said in the slip's place after a rule is saved, when how far it reached is worth a line. */
+interface SlipNote {
+  row: number
+  extent: Exclude<Extent, 'some'>
+  rule: string
+}
 
 /**
  * Station 3: the whole file, read as the app would store it. The same block the Map step prints
@@ -33,10 +44,14 @@ export function PreviewStation({
   onStartOver: () => void
 }) {
   const { accountId, fileName } = preview
-  const { rows, failure, stale, rereading, justStruck, focusRow, rereadRow, ruleSaved, retry, focused } =
+  const { rows, failure, stale, rereading, justStruck, focusRow, rereadRow, ruleSaved, retry, focused, focusOn } =
     usePreviewReading(preview.token, draft)
+  const names = useLedgerNames()
 
   const [slipRow, setSlipRow] = useState<number | null>(null)
+  const [slipNote, setSlipNote] = useState<SlipNote | null>(null)
+  /** The household's one-off corrections, by row: this import's alone, carried into the confirm. */
+  const [corrections, setCorrections] = useState<ReadonlyMap<number, Correction>>(new Map())
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
   const [result, setResult] = useState<ImportResult | null>(null)
@@ -55,10 +70,48 @@ export function PreviewStation({
     focused()
   }, [focusRow, rows, focused])
 
-  /** No confirmation line: the row striking itself and the tally re-counting is the confirmation. */
-  function handleRuleSaved() {
+  const tally = useMemo(() => tallyOf(rows?.rows ?? [], corrections), [rows, corrections])
+
+  function correct(row: number, correction: Correction | null) {
+    setCorrections((current) => {
+      const next = new Map(current)
+      if (correction === null) next.delete(row)
+      else next.set(row, correction)
+      return next
+    })
+  }
+
+  function openSlip(row: number) {
+    setSlipNote(null)
+    setSlipRow(slipRow === row ? null : row)
+  }
+
+  /**
+   * No confirmation line: the row re-reading and the tally re-counting is the confirmation. Only
+   * when a rule reaches nothing in this file, or everything, is that said where the slip was.
+   */
+  function handleSlipSaved(saved: SlipSaved) {
     const row = slipRow
     setSlipRow(null)
+    if (row === null || rows === null) return
+
+    if (saved.reach === 'one') {
+      correct(row, saved.correction)
+      focusOn(row)
+      return
+    }
+
+    // The rule wins on its own row for the fields it sets; the household's correction keeps the rest.
+    const correction = corrections.get(row)
+    if (saved.reach === 'rule' && correction) {
+      correct(row, afterRule(correction, saved.rule))
+    }
+
+    const extent = extentOf(rows.rows, saved.rule, saved.reach === 'rule' ? 'assign' : 'skip', accountId)
+    // A skip rule that catches every row already has its diagnosis in the close.
+    if (extent === 'none' || (extent === 'every' && saved.reach === 'rule')) {
+      setSlipNote({ row, extent, rule: `${matchTypeLabel(saved.rule.matchType)} ${saved.rule.matchText}` })
+    }
     void ruleSaved(row)
   }
 
@@ -79,12 +132,12 @@ export function PreviewStation({
         setImportError('The mapping could not be saved, so nothing was imported. Try again.')
         return
       }
-      const outcome = await importApi.confirm(preview.token)
+      const outcome = await importApi.confirm(preview.token, overridesFor(rows?.rows ?? [], corrections))
       // Counted after the import rather than taken from it, so rows left unfiled by an earlier
       // import of this account are in the figure too — they are in the list the memo opens.
       const queue = await transactionsApi.fetchAll({ accountId, uncategorized: true }).catch(() => null)
       // Failing that, this file's own rows for review: the classified ones are not waiting.
-      setWaiting(queue?.length ?? rows?.forReviewCount ?? outcome.imported)
+      setWaiting(queue?.length ?? tally.forReview)
       setResult(outcome)
       setSlipRow(null)
       onImported()
@@ -145,14 +198,18 @@ export function PreviewStation({
           {!imported && (
             <span className="reading-count">
               {stale && 'As last read: '}
-              {rows.categorizedCount} categorized by a rule · {rows.forReviewCount} for review · {rows.skippedCount}{' '}
-              skipped by a rule · {rows.duplicateCount} already imported
+              {tally.byRule} categorized by a rule · {tally.byYou > 0 && `${tally.byYou} categorized by you · `}
+              {tally.forReview} for review · {rows.skippedCount} skipped by a rule · {rows.duplicateCount} already
+              imported
             </span>
           )}
         </p>
 
         {rows.rows.map((row, index) => {
-          const filed = filedAs(row)
+          const filed = filedLine(row, corrections.get(index), {
+            category: (id) => names.categories.find((category) => category.id === id)?.name,
+            tag: (id) => names.tags.find((tag) => tag.id === id)?.name,
+          })
           return (
             <Fragment key={index}>
               <div
@@ -165,19 +222,19 @@ export function PreviewStation({
               >
                 <div className="preview-line">
                   <ReadingLine row={row} />
-                  {/* Every row still going in carries this, including one that failed to parse: its
-                      description is perfectly readable, and it is exactly the kind of row a rule
-                      gets written from. A duplicate is leaving already, so a rule would change nothing. */}
-                  {!imported && row.skippedReason === null && !row.isDuplicate && (
+                  {/* One question for every row — struck, duplicate and unreadable ones too: a struck
+                      row is where an over-broad rule is noticed, and a row's description is what a
+                      rule gets written from even when its date or amount would not read. */}
+                  {!imported && (
                     <button
                       type="button"
                       className="preview-rule-open"
                       aria-expanded={slipRow === index}
                       // Every row carries the same words; the row's own description tells them apart.
-                      aria-label={`Ignore rows like this: ${row.description ?? 'this row'}`}
-                      onClick={() => setSlipRow(slipRow === index ? null : index)}
+                      aria-label={`What is this? ${row.description ?? 'this row'}`}
+                      onClick={() => openSlip(index)}
                     >
-                      Ignore rows like this
+                      What is this?
                     </button>
                   )}
                 </div>
@@ -190,7 +247,7 @@ export function PreviewStation({
                 {/* How a row going in will be filed, and the rule that decided it — in the strike
                     reason's register, real text for everybody. A row nobody has taught the app about
                     says so rather than staying bare: its Want is a guess, made in the open. */}
-                {filed !== null && <SecondLineText line={filed} filed />}
+                {filed !== null && <SecondLineText line={filed} filed corrected={filed.corrected} />}
                 {/* Not struck: the pen stroke means a rule caught the row, and no rule did. The row is
                     already in the ledger, and says so in the same register. */}
                 {row.isDuplicate && <SecondLineText line={{ marks: ['Already imported'], notes: [] }} />}
@@ -206,24 +263,24 @@ export function PreviewStation({
 
               {!imported && slipRow === index && (
                 <div className="preview-slip">
-                  <div className="correction-slip">
-                    <div className="correction-head">
-                      <h3>Ignore rows like this</h3>
-                      <p>{row.description ?? 'this row'}</p>
-                    </div>
-                    <IgnoreRuleForm
-                      accounts={accounts}
-                      // Pre-filled from the description the row is showing: matching against anything
-                      // else would strike a row for text the household never saw.
-                      initialMatchText={row.description ?? ''}
-                      initialAccountId={accountId}
-                      submitLabel="Add rule"
-                      onSaved={handleRuleSaved}
-                      onCancel={() => setSlipRow(null)}
-                    />
-                  </div>
+                  {names.error && (
+                    <p className="field-error" role="alert">
+                      {names.error}
+                    </p>
+                  )}
+                  <RowSlip
+                    row={row}
+                    correction={corrections.get(index)}
+                    accounts={accounts}
+                    accountId={accountId}
+                    names={names}
+                    onSaved={handleSlipSaved}
+                    onCancel={() => setSlipRow(null)}
+                  />
                 </div>
               )}
+
+              {!imported && slipNote?.row === index && <RuleReachNote note={slipNote} />}
             </Fragment>
           )
         })}
@@ -240,6 +297,7 @@ export function PreviewStation({
       ) : (
         <PreviewClose
           rows={rows}
+          tally={tally}
           stale={stale}
           importing={importing}
           importError={importError}
@@ -253,25 +311,22 @@ export function PreviewStation({
 }
 
 /**
- * A row's second line: the marks in tracked caps, then the notes as written. Each part after the
- * first carries its separator, glued with a non-breaking space, so a wrapped line never ends on a
- * dangling "·" with its reason orphaned below.
+ * How far a rule just written from a row reached, said in the slip's place. Silence after a rule
+ * that matched nothing reads as a bug; a rule that matches every row is almost certainly too broad,
+ * and it is named so it can be found and deleted.
  */
-function SecondLineText({ line, filed = false }: { line: SecondLine; filed?: boolean }) {
-  const parts = [
-    ...line.marks.map((text) => ({ text, note: false })),
-    ...line.notes.map((text) => ({ text, note: true })),
-  ]
+function RuleReachNote({ note }: { note: SlipNote }) {
+  if (note.extent === 'none') {
+    return (
+      <p className="field-error preview-slip-note" role="status">
+        Saved. Nothing in this file matches it.
+      </p>
+    )
+  }
   return (
-    <p className={filed ? 'preview-skip preview-filed' : 'preview-skip'}>
-      {parts.map((part, index) => (
-        <Fragment key={index}>
-          {index > 0 && ' '}
-          <span className={part.note ? 'preview-note' : undefined}>
-            {index > 0 ? `· ${part.text}` : part.text}
-          </span>
-        </Fragment>
-      ))}
+    <p className="note" data-signal="true" role="alert">
+      Every row in this file matches <strong>{note.rule}</strong>. A rule that broad is almost certainly catching too
+      much — if so, delete it on the <Link to="/import/rules">Import rules</Link> page.
     </p>
   )
 }

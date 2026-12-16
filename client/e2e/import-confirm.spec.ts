@@ -64,10 +64,11 @@ test('importing a statement writes its rows uncategorized, and re-importing it s
   await previewFixture(page, accountName, 'card-august.csv', { map: true })
 
   // The autopay is noise: strike it with a rule written from its own row.
-  await entry(page, 'AUTOPAY THANK YOU').getByRole('button', { name: 'Ignore rows like this' }).click()
+  await entry(page, 'AUTOPAY THANK YOU').getByRole('button', { name: 'What is this?' }).click()
+  await page.getByLabel('Skip rows like this instead').check()
   await page.getByLabel('Match').selectOption('Contains')
   await page.getByLabel('These words').fill('AUTOPAY')
-  await page.getByRole('button', { name: 'Add rule' }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(entry(page, 'AUTOPAY THANK YOU')).toContainText('Skipped · contains AUTOPAY')
   await expectTally(page, 3, 1, 0)
   // What the count means is said before the import: nothing files these rows, so they join the queue.
@@ -142,10 +143,11 @@ test('a file with a row that cannot be read cannot be imported until the row is 
   await expect(page.getByRole('button', { name: 'Import 1 row' })).toBeDisabled()
 
   // A rule that skips the balance line is how a household deals with it; then the import opens.
-  await entry(page, 'STATEMENT BALANCE').getByRole('button', { name: 'Ignore rows like this' }).click()
+  await entry(page, 'STATEMENT BALANCE').getByRole('button', { name: 'What is this?' }).click()
+  await page.getByLabel('Skip rows like this instead').check()
   await page.getByLabel('Match').selectOption('Equals')
   await page.getByLabel('These words').fill('STATEMENT BALANCE')
-  await page.getByRole('button', { name: 'Add rule' }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
 
   await expect(page.getByRole('button', { name: 'Import 1 row' })).toBeEnabled()
   await page.getByRole('button', { name: 'Import 1 row' }).click()
