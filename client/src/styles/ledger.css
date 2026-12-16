@@ -924,6 +924,22 @@ input[type='radio'] {
 
 .note button.linklike:hover { color: var(--signal); background: none; }
 
+/* What a rule taught from a correction will do, written beneath the entry it was taught from: a
+   marginal note on the ledger, inset to the slip's measure, never a card. Counts print plainly —
+   a large one is the feature working, not a warning. */
+.rule-note {
+  margin: var(--gap-3) var(--gap-5) var(--gap-4);
+  max-width: 56rem;
+}
+.rule-note p { margin-bottom: var(--gap-2); }
+.rule-note p:last-child { margin-bottom: 0; }
+.rule-note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-2);
+  margin-block: var(--gap-3) var(--gap-2);
+}
+
 .step-actions {
   display: flex;
   flex-wrap: wrap;

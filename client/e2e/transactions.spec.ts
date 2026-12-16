@@ -134,7 +134,7 @@ test('the queue reclassifies an entry in place, and a correction slip guards the
   await entryRow(page, description).getByRole('button', { name: 'Correct' }).click()
   const reopened = page.getByRole('row').filter({ has: page.getByRole('heading', { name: 'Correcting this entry' }) })
   await expect(reopened).toBeVisible()
-  await reopened.getByLabel('Description').press('Escape')
+  await reopened.getByLabel('Description', { exact: true }).press('Escape')
   await expect(page.getByRole('heading', { name: 'Correcting this entry' })).toHaveCount(0)
 
   // Deleting an entry states what it is destroying first.

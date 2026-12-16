@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using Api.Tests.Fixtures;
 using static Api.Features.Accounts.Accounts;
 using static Api.Features.Import.Import;
+using TransactionsFeature = Api.Features.Transactions.Transactions;
 using CategoriesFeature = Api.Features.Categories.Categories;
 using TagsFeature = Api.Features.Tags.Tags;
 
@@ -95,6 +96,49 @@ public static class ImportTestHelpers
         var response = await client.PutAsJsonAsync(
             $"/api/import/mappings/{accountId}", command, TestClientExtensions.JsonOptions);
         response.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>
+    /// Six uncategorized Wants on the account — KROGER #442, SHELL OIL 5578, "BOOKS, ETC", AUTOPAY
+    /// THANK YOU, BLUE BOTTLE COFFEE, CITY UTILITIES — by the only route that makes them: an import.
+    /// </summary>
+    public static async Task<List<TransactionsFeature.FetchAll.Response>> ImportSignedAmountAsync(HttpClient client, int accountId)
+    {
+        await SaveMappingAsync(client, accountId, SignedAmountMapping());
+        var preview = await UploadOkAsync(client, accountId, "signed-amount.csv");
+        (await client.PostAsync($"/api/import/previews/{preview.Token}/confirm", null)).EnsureSuccessStatusCode();
+        return await TransactionsOnAsync(client, accountId);
+    }
+
+    public static async Task<List<TransactionsFeature.FetchAll.Response>> TransactionsOnAsync(HttpClient client, int accountId) =>
+        (await client.GetFromJsonAsync<List<TransactionsFeature.FetchAll.Response>>(
+            $"/api/transactions?accountId={accountId}", TestClientExtensions.JsonOptions))!;
+
+    /// <summary>A household member filing a transaction by hand: a category and a judged Need/Want.</summary>
+    public static async Task FileAsync(HttpClient client, TransactionsFeature.FetchAll.Response transaction, int categoryId, TransactionsFeature.NeedWant needWant)
+    {
+        var response = await client.PutAsJsonAsync(
+            $"/api/transactions/{transaction.Id}",
+            new TransactionsFeature.Update.Command(transaction.AccountId, categoryId, transaction.Date, transaction.Amount, transaction.Description, needWant),
+            TestClientExtensions.JsonOptions);
+        response.EnsureSuccessStatusCode();
+    }
+
+    public static async Task TagAsync(HttpClient client, int transactionId, int tagId) =>
+        (await client.PutAsync($"/api/transactions/{transactionId}/tags/{tagId}", null)).EnsureSuccessStatusCode();
+
+    public static async Task<CountExistingMatches.Response> CountExistingMatchesAsync(HttpClient client, int ruleId) =>
+        (await client.GetFromJsonAsync<CountExistingMatches.Response>(
+            $"/api/import/assignment-rules/{ruleId}/existing-matches", TestClientExtensions.JsonOptions))!;
+
+    public static Task<HttpResponseMessage> PostApplyToExistingAsync(HttpClient client, int ruleId) =>
+        client.PostAsync($"/api/import/assignment-rules/{ruleId}/apply-to-existing", null);
+
+    public static async Task<ApplyToExisting.Response> ApplyToExistingAsync(HttpClient client, int ruleId)
+    {
+        var response = await PostApplyToExistingAsync(client, ruleId);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<ApplyToExisting.Response>(TestClientExtensions.JsonOptions))!;
     }
 
     public static async Task<HttpClient> LoggedInClientAsync(BudgetApiFactory factory)

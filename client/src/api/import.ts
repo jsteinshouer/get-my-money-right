@@ -154,6 +154,15 @@ export interface RowOverride {
   tagIds: number[]
 }
 
+/**
+ * A rule held up against the ledger before it touches it: how many stored transactions it matches,
+ * and how many of those it would change. They differ where someone has already filed a match.
+ */
+export interface ExistingMatches {
+  matching: number
+  wouldChange: number
+}
+
 /** What a confirmed import wrote, and what it left out and why. */
 export interface ImportResult {
   imported: number
@@ -255,6 +264,9 @@ async function problemDetail(response: Response): Promise<string> {
 export const UPLOAD_NOT_HELD =
   'This upload is no longer held — it expired, or you have uploaded a newer file for this account since. Choose the file again to carry on.'
 
+/** A rule refused for repeating one already written (a 409), said at its words. */
+export const RULE_ALREADY_WRITTEN = 'That rule is already written — same words, same kind of match, same accounts.'
+
 /**
  * Writes the held file as transactions, through the account's saved mapping, with the household's
  * one-off corrections from the preview in place of what the rules decided. Like the upload, a
@@ -295,6 +307,11 @@ export const importApi = {
   createAssignmentRule: (input: AssignmentRuleInput) =>
     apiClient.post<AssignmentRule>('/import/assignment-rules', input),
   deleteAssignmentRule: (id: number) => apiClient.delete<void>(`/import/assignment-rules/${id}`),
+  countExistingMatches: (ruleId: number) =>
+    apiClient.get<ExistingMatches>(`/import/assignment-rules/${ruleId}/existing-matches`),
+  /** The one path by which a rule touches stored transactions (ADR-0002). Changes exactly what the count counted. */
+  applyToExisting: (ruleId: number) =>
+    apiClient.post<{ changed: number }>(`/import/assignment-rules/${ruleId}/apply-to-existing`),
   saveMapping: (accountId: number, draft: MappingDraft) =>
     apiClient.put<SavedMapping>(`/import/mappings/${accountId}`, {
       dateColumn: draft.dateColumn,

@@ -1,27 +1,17 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { accountsApi, type Account } from '../api/accounts'
 import { ApiError } from '../api/client'
 import { categoriesApi, type Category } from '../api/categories'
 import { tagsApi, type Tag } from '../api/tags'
-import { transactionsApi, type NeedWant, type Transaction, type TransactionInput } from '../api/transactions'
-import { AccountSelect } from '../components/AccountSelect'
-import { CategorySelect } from '../components/CategorySelect'
-import { CorrectionSlip, type Correction } from '../components/CorrectionSlip'
-import { NeedWantSelect } from '../components/NeedWantSelect'
+import { transactionsApi, type Transaction, type TransactionInput } from '../api/transactions'
+import type { Correction } from '../components/CorrectionSlip'
 import { TagCombobox } from '../components/TagCombobox'
-import { TagSelect } from '../components/TagSelect'
-
-const COLUMN_COUNT = 9
-
-const emptyForm = {
-  accountId: '' as number | '',
-  categoryId: '' as number | '',
-  date: new Date().toISOString().slice(0, 10),
-  amount: '',
-  description: '',
-  needWant: '' as NeedWant | '',
-}
+import { AddTransaction } from './transactions/AddTransaction'
+import { Entry } from './transactions/Entry'
+import { Filters } from './transactions/Filters'
+import { RuleNote } from './transactions/RuleNote'
+import { useRuleNotes } from './transactions/useRuleNotes'
+import { useTransactionFilters } from './transactions/useTransactionFilters'
 
 export function TransactionsPage() {
   const [transactions, setTransactions] = useState<Transaction[] | null>(null)
@@ -39,29 +29,10 @@ export function TransactionsPage() {
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [applying, setApplying] = useState(false)
 
-  // The ledger spread links here with a category and month already chosen, so the
-  // filters start from the URL rather than empty.
-  const [searchParams] = useSearchParams()
-  const numberParam = (key: string): number | '' => {
-    const raw = Number(searchParams.get(key))
-    return Number.isInteger(raw) && raw > 0 ? raw : ''
-  }
-
-  const [filterAccountId, setFilterAccountId] = useState<number | ''>(() => numberParam('accountId'))
-  const [filterCategoryId, setFilterCategoryId] = useState<number | ''>(() => numberParam('categoryId'))
-  const [filterDateFrom, setFilterDateFrom] = useState(() => searchParams.get('dateFrom') ?? '')
-  const [filterDateTo, setFilterDateTo] = useState(() => searchParams.get('dateTo') ?? '')
-  const [filterNeedWant, setFilterNeedWant] = useState<NeedWant | ''>(() => {
-    const raw = searchParams.get('needWant')
-    return raw === 'Need' || raw === 'Want' ? raw : ''
-  })
-  const [filterTagId, setFilterTagId] = useState<number | ''>(() => numberParam('tagId'))
-  // The review queue is a way of filtering by category — by the absence of one — so it shares the
-  // category filter rather than earning a control of its own.
-  const [filterUncategorized, setFilterUncategorized] = useState(() => searchParams.get('uncategorized') === 'true')
-
-  const [form, setForm] = useState(emptyForm)
-  const [adding, setAdding] = useState(false)
+  const [filters, setFilters] = useTransactionFilters()
+  const ruleNotes = useRuleNotes(transactions)
+  const shown = ruleNotes.shown
+  const dismissAnsweredNotes = ruleNotes.dismissAnswered
 
   const loadTags = useCallback(async () => {
     setTags(await tagsApi.fetchAll())
@@ -84,28 +55,30 @@ export function TransactionsPage() {
     try {
       setTransactions(
         await transactionsApi.fetchAll({
-          accountId: filterAccountId || undefined,
-          categoryId: filterCategoryId || undefined,
-          dateFrom: filterDateFrom || undefined,
-          dateTo: filterDateTo || undefined,
-          needWant: filterNeedWant || undefined,
-          tagId: filterTagId || undefined,
-          uncategorized: filterUncategorized || undefined,
+          accountId: filters.accountId || undefined,
+          categoryId: filters.categoryId || undefined,
+          dateFrom: filters.dateFrom || undefined,
+          dateTo: filters.dateTo || undefined,
+          needWant: filters.needWant || undefined,
+          tagId: filters.tagId || undefined,
+          uncategorized: filters.uncategorized || undefined,
         }),
       )
     } catch {
       setError('Failed to load transactions.')
     }
-  }, [filterAccountId, filterCategoryId, filterDateFrom, filterDateTo, filterNeedWant, filterTagId, filterUncategorized])
+  }, [filters])
 
   useEffect(() => {
     void load()
   }, [load])
 
-  // A selection only means anything against the list it was made on, so changing the filters drops it.
+  // A selection only means anything against the list it was made on, so changing the filters drops
+  // it. An answered rule note goes too; an unanswered offer stays with its entry.
   useEffect(() => {
     setSelectedIds([])
-  }, [filterAccountId, filterCategoryId, filterDateFrom, filterDateTo, filterNeedWant, filterTagId, filterUncategorized])
+    dismissAnsweredNotes()
+  }, [filters, dismissAnsweredNotes])
 
   async function createTag(name: string): Promise<Tag | null> {
     setError(null)
@@ -158,21 +131,34 @@ export function TransactionsPage() {
       setPendingCorrectId(transactionId)
       return
     }
+    ruleNotes.dismissAnswered()
     setCorrectingId(transactionId)
   }
 
   async function saveCorrection(transaction: Transaction, correction: Correction) {
     setError(null)
     setSavingCorrection(true)
+    const at = shown?.findIndex((t) => t.id === transaction.id) ?? 0
     try {
       await transactionsApi.update(transaction.id, correction.input)
     } catch (err) {
       setSavingCorrection(false)
-      setError(
+      const why =
         err instanceof ApiError && err.status === 409
           ? 'That account or category no longer exists.'
-          : 'Failed to save the correction.',
-      )
+          : 'Failed to save the correction.'
+      if (!correction.rule) {
+        setError(why)
+        return
+      }
+      // The rule is written either way, and its offer is the only way it will ever reach the ledger,
+      // so the offer is still made. The slip closes, so trying again is a plain correction rather
+      // than the same rule refused as already written.
+      setError(`The rule is saved for future imports, but the entry itself was not corrected. ${why} Correct it again.`)
+      setCorrectingId(null)
+      setCorrectionDirty(false)
+      ruleNotes.open(transaction, at, correction.rule)
+      await load()
       return
     }
 
@@ -191,40 +177,15 @@ export function TransactionsPage() {
     } catch {
       setError('The entry was corrected, but its tags could not all be updated.')
     } finally {
+      // Opened only once the tags have settled: the note counts on arrival, and this entry's own tags
+      // are part of what it counts.
+      if (correction.rule) {
+        ruleNotes.open({ ...transaction, ...correction.input, tagIds: correction.tagIds }, at, correction.rule)
+      }
       setSavingCorrection(false)
       setCorrectingId(null)
       setCorrectionDirty(false)
       await Promise.all([load(), loadTags()])
-    }
-  }
-
-  async function handleAdd(event: FormEvent) {
-    event.preventDefault()
-    if (form.accountId === '' || form.categoryId === '' || form.needWant === '') {
-      return
-    }
-
-    setError(null)
-    setAdding(true)
-    try {
-      await transactionsApi.create({
-        accountId: form.accountId,
-        categoryId: form.categoryId,
-        date: form.date,
-        amount: Number(form.amount),
-        description: form.description,
-        needWant: form.needWant,
-      })
-      setForm(emptyForm)
-      await load()
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        setError('That account or category no longer exists.')
-      } else {
-        setError('Failed to add the transaction.')
-      }
-    } finally {
-      setAdding(false)
     }
   }
 
@@ -272,13 +233,10 @@ export function TransactionsPage() {
       .filter((name): name is string => name !== undefined)
   }
 
-  const total = useMemo(
-    () => (transactions ?? []).reduce((sum, transaction) => sum + transaction.amount, 0),
-    [transactions],
-  )
+  const total = useMemo(() => (shown ?? []).reduce((sum, transaction) => sum + transaction.amount, 0), [shown])
 
-  const allSelected = transactions !== null && transactions.length > 0 && selectedIds.length === transactions.length
-  const pendingCorrectTarget = transactions?.find((t) => t.id === pendingCorrectId) ?? null
+  const allSelected = shown !== null && shown.length > 0 && selectedIds.length === shown.length
+  const pendingCorrectTarget = shown?.find((t) => t.id === pendingCorrectId) ?? null
 
   return (
     <>
@@ -327,64 +285,7 @@ export function TransactionsPage() {
         </div>
       )}
 
-      <article>
-        <h2>Filters</h2>
-        <div className="grid">
-          <label htmlFor="filter-account">
-            Filter by account
-            <AccountSelect
-              id="filter-account"
-              accounts={accounts}
-              value={filterAccountId}
-              onChange={setFilterAccountId}
-              includeAllOption
-            />
-          </label>
-          <label htmlFor="filter-category">
-            Filter by category
-            <select
-              id="filter-category"
-              value={filterUncategorized ? 'none' : filterCategoryId}
-              onChange={(e) => {
-                const value = e.target.value
-                setFilterUncategorized(value === 'none')
-                setFilterCategoryId(value === '' || value === 'none' ? '' : Number(value))
-              }}
-            >
-              <option value="">All categories</option>
-              <option value="none">No category — the review queue</option>
-              {categories.map((category) => (
-                <option key={category.id} value={category.id}>
-                  {category.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label htmlFor="filter-need-want">
-            Filter by Need/Want
-            <NeedWantSelect id="filter-need-want" value={filterNeedWant} onChange={setFilterNeedWant} includeAllOption />
-          </label>
-        </div>
-        <div className="grid">
-          <label htmlFor="filter-tag">
-            Filter by tag
-            <TagSelect id="filter-tag" tags={tags} value={filterTagId} onChange={setFilterTagId} />
-          </label>
-          <label htmlFor="filter-date-from">
-            From
-            <input
-              id="filter-date-from"
-              type="date"
-              value={filterDateFrom}
-              onChange={(e) => setFilterDateFrom(e.target.value)}
-            />
-          </label>
-          <label htmlFor="filter-date-to">
-            To
-            <input id="filter-date-to" type="date" value={filterDateTo} onChange={(e) => setFilterDateTo(e.target.value)} />
-          </label>
-        </div>
-      </article>
+      <Filters filters={filters} onChange={setFilters} accounts={accounts} categories={categories} tags={tags} />
 
       {selectedIds.length > 0 && (
         <div className="selection-bar" role="region" aria-label="Tag the selected transactions">
@@ -403,11 +304,11 @@ export function TransactionsPage() {
         </div>
       )}
 
-      {transactions === null ? (
+      {shown === null ? (
         <p aria-busy="true">Loading…</p>
-      ) : transactions.length === 0 ? (
+      ) : shown.length === 0 ? (
         <p>
-          {filterUncategorized
+          {filters.uncategorized
             ? 'Nothing is waiting for a category.'
             : 'No transactions match the current filters.'}
         </p>
@@ -421,7 +322,7 @@ export function TransactionsPage() {
                     type="checkbox"
                     aria-label="Select all transactions"
                     checked={allSelected}
-                    onChange={(e) => setSelectedIds(e.target.checked ? transactions.map((t) => t.id) : [])}
+                    onChange={(e) => setSelectedIds(e.target.checked ? shown.map((t) => t.id) : [])}
                   />
                 </th>
                 <th scope="col" className="col-date">Date</th>
@@ -435,44 +336,48 @@ export function TransactionsPage() {
               </tr>
             </thead>
             <tbody>
-              {transactions.map((transaction) => (
-                <Entry
-                  key={transaction.id}
-                  transaction={transaction}
-                  accounts={accounts}
-                  categories={categories}
-                  tags={tags}
-                  accountName={accountName}
-                  tagNames={tagNames}
-                  busy={busyRowId === transaction.id}
-                  correcting={correctingId === transaction.id}
-                  selected={selectedIds.includes(transaction.id)}
-                  savingCorrection={savingCorrection}
-                  onSelect={(checked) =>
-                    setSelectedIds(
-                      checked
-                        ? [...selectedIds, transaction.id]
-                        : selectedIds.filter((id) => id !== transaction.id),
-                    )
-                  }
-                  onReclassify={reclassify}
-                  onCorrect={() => requestCorrection(transaction.id)}
-                  onCancelCorrection={() => {
-                    setCorrectingId(null)
-                    setCorrectionDirty(false)
-                  }}
-                  onDirtyChange={setCorrectionDirty}
-                  onSaveCorrection={(correction) => void saveCorrection(transaction, correction)}
-                  onCreateTag={createTag}
-                  onDelete={() => setDeleting(transaction)}
-                />
+              {shown.map((transaction) => (
+                <Fragment key={transaction.id}>
+                  <Entry
+                    transaction={transaction}
+                    accounts={accounts}
+                    categories={categories}
+                    tags={tags}
+                    accountName={accountName}
+                    tagNames={tagNames}
+                    busy={busyRowId === transaction.id}
+                    correcting={correctingId === transaction.id}
+                    selected={selectedIds.includes(transaction.id)}
+                    savingCorrection={savingCorrection}
+                    onSelect={(checked) =>
+                      setSelectedIds(
+                        checked
+                          ? [...selectedIds, transaction.id]
+                          : selectedIds.filter((id) => id !== transaction.id),
+                      )
+                    }
+                    onReclassify={reclassify}
+                    onCorrect={() => requestCorrection(transaction.id)}
+                    onCancelCorrection={() => {
+                      setCorrectingId(null)
+                      setCorrectionDirty(false)
+                    }}
+                    onDirtyChange={setCorrectionDirty}
+                    onSaveCorrection={(correction) => void saveCorrection(transaction, correction)}
+                    onCreateTag={createTag}
+                    onDelete={() => setDeleting(transaction)}
+                  />
+                  {ruleNotes.notesFor(transaction.id).map((note) => (
+                    <RuleNote key={note.rule.id} rule={note.rule} onAnswered={ruleNotes.markAnswered} onApplied={load} />
+                  ))}
+                </Fragment>
               ))}
             </tbody>
             <tfoot>
               <tr className="ledger-close">
                 <td className="col-select" />
                 <td colSpan={4}>
-                  {transactions.length} {transactions.length === 1 ? 'entry' : 'entries'} shown
+                  {shown.length} {shown.length === 1 ? 'entry' : 'entries'} shown
                 </td>
                 <td className="money">{total.toFixed(2)}</td>
                 <td className="col-needwant" />
@@ -484,194 +389,7 @@ export function TransactionsPage() {
         </div>
       )}
 
-      <article>
-        <h2>Add a transaction</h2>
-        <form onSubmit={handleAdd}>
-          {/* Ledger order, the same order the correction slip uses. */}
-          <div className="grid">
-            <label htmlFor="new-transaction-date">
-              Date
-              <input
-                id="new-transaction-date"
-                type="date"
-                value={form.date}
-                onChange={(e) => setForm({ ...form, date: e.target.value })}
-                required
-              />
-            </label>
-            <label htmlFor="new-transaction-account">
-              Account
-              <AccountSelect
-                id="new-transaction-account"
-                accounts={accounts.filter((a) => a.isActive)}
-                value={form.accountId}
-                onChange={(accountId) => setForm({ ...form, accountId })}
-                required
-              />
-            </label>
-            <label htmlFor="new-transaction-category">
-              Category
-              <CategorySelect
-                id="new-transaction-category"
-                categories={categories}
-                value={form.categoryId}
-                onChange={(categoryId) => setForm({ ...form, categoryId })}
-                required
-              />
-            </label>
-          </div>
-          <div className="grid">
-            <label htmlFor="new-transaction-description">
-              Description
-              <input
-                id="new-transaction-description"
-                value={form.description}
-                onChange={(e) => setForm({ ...form, description: e.target.value })}
-                required
-              />
-            </label>
-            <label htmlFor="new-transaction-amount">
-              Amount
-              <input
-                id="new-transaction-amount"
-                type="number"
-                step="0.01"
-                value={form.amount}
-                onChange={(e) => setForm({ ...form, amount: e.target.value })}
-                required
-              />
-              <small>Negative for money out, positive for money in.</small>
-            </label>
-            <label htmlFor="new-transaction-need-want">
-              Need/Want
-              <NeedWantSelect
-                id="new-transaction-need-want"
-                value={form.needWant}
-                onChange={(needWant) => setForm({ ...form, needWant })}
-                required
-              />
-            </label>
-          </div>
-          <button type="submit" aria-busy={adding} disabled={adding}>
-            Add transaction
-          </button>
-        </form>
-      </article>
-    </>
-  )
-}
-
-function Entry({
-  transaction,
-  accounts,
-  categories,
-  tags,
-  accountName,
-  tagNames,
-  busy,
-  correcting,
-  selected,
-  savingCorrection,
-  onSelect,
-  onReclassify,
-  onCorrect,
-  onCancelCorrection,
-  onDirtyChange,
-  onSaveCorrection,
-  onCreateTag,
-  onDelete,
-}: {
-  transaction: Transaction
-  accounts: Account[]
-  categories: Category[]
-  tags: Tag[]
-  accountName: (accountId: number) => string
-  tagNames: (tagIds: number[]) => string[]
-  busy: boolean
-  correcting: boolean
-  selected: boolean
-  savingCorrection: boolean
-  onSelect: (checked: boolean) => void
-  onReclassify: (transaction: Transaction, change: Partial<TransactionInput>) => void
-  onCorrect: () => void
-  onCancelCorrection: () => void
-  onDirtyChange: (dirty: boolean) => void
-  onSaveCorrection: (correction: Correction) => void
-  onCreateTag: (name: string) => Promise<Tag | null>
-  onDelete: () => void
-}) {
-  return (
-    <>
-      <tr data-selected={selected} data-correcting={correcting} aria-busy={busy}>
-        <td className="col-select">
-          <input
-            type="checkbox"
-            aria-label={`Select ${transaction.description}`}
-            checked={selected}
-            onChange={(e) => onSelect(e.target.checked)}
-          />
-        </td>
-        <td className="col-date">{transaction.date}</td>
-        <td className="col-account">{accountName(transaction.accountId)}</td>
-        {/* Category and Need/Want carry the queue: an imported entry arrives with everything
-            else already right, so these two change in place rather than through a form. */}
-        <td>
-          <CategorySelect
-            label={`Category for ${transaction.description}`}
-            categories={categories}
-            value={transaction.categoryId ?? ''}
-            onChange={(categoryId) => categoryId !== '' && onReclassify(transaction, { categoryId })}
-            placeholder="No category"
-            required
-          />
-        </td>
-        <td>{transaction.description}</td>
-        <td className="money">{transaction.amount.toFixed(2)}</td>
-        <td className="col-needwant">
-          <NeedWantSelect
-            label={`Need or Want for ${transaction.description}`}
-            value={transaction.needWant}
-            onChange={(needWant) => needWant !== '' && onReclassify(transaction, { needWant })}
-            required
-          />
-        </td>
-        <td className="col-tags">
-          {transaction.tagIds.length === 0 ? (
-            <span className="tag-none">—</span>
-          ) : (
-            <ul className="tag-marks">
-              {tagNames(transaction.tagIds).map((name) => (
-                <li key={name}>
-                  <span className="tag-mark">{name}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </td>
-        <td>
-          <button className="secondary" aria-expanded={correcting} onClick={onCorrect}>
-            Correct
-          </button>{' '}
-          <button className="contrast" onClick={onDelete}>
-            Delete
-          </button>
-        </td>
-      </tr>
-
-      {correcting && (
-        <CorrectionSlip
-          transaction={transaction}
-          accounts={accounts}
-          categories={categories}
-          tags={tags}
-          columnCount={COLUMN_COUNT}
-          saving={savingCorrection}
-          onCreateTag={onCreateTag}
-          onDirtyChange={onDirtyChange}
-          onCancel={onCancelCorrection}
-          onSave={onSaveCorrection}
-        />
-      )}
+      <AddTransaction accounts={accounts} categories={categories} onError={setError} onAdded={load} />
     </>
   )
 }
