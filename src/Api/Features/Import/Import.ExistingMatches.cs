@@ -19,7 +19,7 @@ public static partial class Import
 
         public record class Reading(ImportAssignmentRule Rule, IReadOnlyList<int> RuleTagIds, IReadOnlyList<Match> Matches)
         {
-            public IReadOnlyList<Match> Changing => Matches.Where(m => WouldChange(this, m)).ToList();
+            public IReadOnlyList<Match> Changing() => Matches.Where(m => WouldChange(this, m)).ToList();
         }
 
         /// <returns>Null when there is no such rule. The transactions come back tracked.</returns>

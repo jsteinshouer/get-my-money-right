@@ -10,7 +10,7 @@ import { AddTransaction } from './transactions/AddTransaction'
 import { Entry } from './transactions/Entry'
 import { Filters } from './transactions/Filters'
 import { RuleNote } from './transactions/RuleNote'
-import { useRuleNote } from './transactions/useRuleNote'
+import { useRuleNotes } from './transactions/useRuleNotes'
 import { useTransactionFilters } from './transactions/useTransactionFilters'
 
 export function TransactionsPage() {
@@ -30,9 +30,9 @@ export function TransactionsPage() {
   const [applying, setApplying] = useState(false)
 
   const [filters, setFilters] = useTransactionFilters()
-  const ruleNote = useRuleNote(transactions)
-  const shown = ruleNote.shown
-  const clearRuleNote = ruleNote.clear
+  const ruleNotes = useRuleNotes(transactions)
+  const shown = ruleNotes.shown
+  const dismissAnsweredNotes = ruleNotes.dismissAnswered
 
   const loadTags = useCallback(async () => {
     setTags(await tagsApi.fetchAll())
@@ -74,11 +74,11 @@ export function TransactionsPage() {
   }, [load])
 
   // A selection only means anything against the list it was made on, so changing the filters drops
-  // it — and a rule's note, whose entry may not be in the new list to sit beneath.
+  // it. An answered rule note goes too; an unanswered offer stays with its entry.
   useEffect(() => {
     setSelectedIds([])
-    clearRuleNote()
-  }, [filters, clearRuleNote])
+    dismissAnsweredNotes()
+  }, [filters, dismissAnsweredNotes])
 
   async function createTag(name: string): Promise<Tag | null> {
     setError(null)
@@ -131,7 +131,7 @@ export function TransactionsPage() {
       setPendingCorrectId(transactionId)
       return
     }
-    ruleNote.dismissIfAnswered()
+    ruleNotes.dismissAnswered()
     setCorrectingId(transactionId)
   }
 
@@ -147,12 +147,19 @@ export function TransactionsPage() {
         err instanceof ApiError && err.status === 409
           ? 'That account or category no longer exists.'
           : 'Failed to save the correction.'
-      setError(correction.rule ? `The rule is saved for future imports, but the entry itself was not corrected. ${why}` : why)
+      if (!correction.rule) {
+        setError(why)
+        return
+      }
+      // The rule is written either way, and its offer is the only way it will ever reach the ledger,
+      // so the offer is still made. The slip closes, so trying again is a plain correction rather
+      // than the same rule refused as already written.
+      setError(`The rule is saved for future imports, but the entry itself was not corrected. ${why} Correct it again.`)
+      setCorrectingId(null)
+      setCorrectionDirty(false)
+      ruleNotes.open(transaction, at, correction.rule)
+      await load()
       return
-    }
-
-    if (correction.rule) {
-      ruleNote.open({ ...transaction, ...correction.input, tagIds: correction.tagIds }, at, correction.rule)
     }
 
     // Tags live behind their own assign/remove endpoints, so only what actually changed is sent.
@@ -170,6 +177,11 @@ export function TransactionsPage() {
     } catch {
       setError('The entry was corrected, but its tags could not all be updated.')
     } finally {
+      // Opened only once the tags have settled: the note counts on arrival, and this entry's own tags
+      // are part of what it counts.
+      if (correction.rule) {
+        ruleNotes.open({ ...transaction, ...correction.input, tagIds: correction.tagIds }, at, correction.rule)
+      }
       setSavingCorrection(false)
       setCorrectingId(null)
       setCorrectionDirty(false)
@@ -355,14 +367,9 @@ export function TransactionsPage() {
                     onCreateTag={createTag}
                     onDelete={() => setDeleting(transaction)}
                   />
-                  {ruleNote.note?.entry.id === transaction.id && (
-                    <RuleNote
-                      key={ruleNote.note.rule.id}
-                      rule={ruleNote.note.rule}
-                      onAnswered={ruleNote.markAnswered}
-                      onApplied={load}
-                    />
-                  )}
+                  {ruleNotes.notesFor(transaction.id).map((note) => (
+                    <RuleNote key={note.rule.id} rule={note.rule} onAnswered={ruleNotes.markAnswered} onApplied={load} />
+                  ))}
                 </Fragment>
               ))}
             </tbody>

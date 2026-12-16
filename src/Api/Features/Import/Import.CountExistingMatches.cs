@@ -25,7 +25,7 @@ public static partial class Import
             public async Task<Response?> HandleAsync(int ruleId, CancellationToken cancellationToken)
             {
                 var reading = await ExistingMatches.ReadAsync(_db, ruleId, cancellationToken);
-                return reading is null ? null : new Response(reading.Matches.Count, reading.Changing.Count);
+                return reading is null ? null : new Response(reading.Matches.Count, reading.Changing().Count);
             }
         }
     }

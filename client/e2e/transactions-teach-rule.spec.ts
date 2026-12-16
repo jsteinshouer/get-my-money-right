@@ -117,6 +117,13 @@ test('a correction taught as a rule clears the backlog it would have caught, by 
   await expect(entryRow(page, "TRADER JOE'S #118")).toBeVisible()
   await expect(entriesShown(page)).toContainText('4 entries shown')
 
+  // An unanswered offer is the only way this rule will reach the ledger, so a filter change keeps it.
+  await page.getByLabel('Filter by category').selectOption('')
+  await expect(note).toContainText('2 of them would change')
+  await page.getByLabel('Filter by category').selectOption('none')
+  await expect(note).toContainText('2 of them would change')
+  await expect(entriesShown(page)).toContainText('4 entries shown')
+
   const fix = note.getByRole('button', { name: /^Fix those \d+$/ })
   const stated = Number((await fix.textContent())!.replace('Fix those ', ''))
   expect(stated).toBe(2)

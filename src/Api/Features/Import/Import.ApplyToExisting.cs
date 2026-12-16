@@ -32,7 +32,7 @@ public static partial class Import
                     return null;
                 }
 
-                var changing = reading.Changing;
+                var changing = reading.Changing();
                 foreach (var match in changing)
                 {
                     ExistingMatches.Apply(_db, reading, match);
