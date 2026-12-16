@@ -96,7 +96,9 @@ public static partial class Import
         .AddDeleteIgnoreRule()
         .AddCreateAssignmentRule()
         .AddFetchAllAssignmentRules()
-        .AddDeleteAssignmentRule();
+        .AddDeleteAssignmentRule()
+        .AddCountExistingMatches()
+        .AddApplyToExisting();
 
     public static IEndpointRouteBuilder MapImportFeature(this IEndpointRouteBuilder endpoints)
     {
@@ -116,7 +118,9 @@ public static partial class Import
             .MapDeleteIgnoreRule()
             .MapCreateAssignmentRule()
             .MapFetchAllAssignmentRules()
-            .MapDeleteAssignmentRule();
+            .MapDeleteAssignmentRule()
+            .MapCountExistingMatches()
+            .MapApplyToExisting();
         return endpoints;
     }
 }
