@@ -54,7 +54,7 @@ unchanged.
 Files already past the budget. Split one as the prefactor for the next ticket that touches it, and
 remove it from this list when it is done.
 
-- `client/src/pages/TransactionsPage.tsx` (677 lines)
+_None at the moment._
 
 Past the line count but judged fine, because each has one clear job:
 
